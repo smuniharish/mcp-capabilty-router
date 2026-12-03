@@ -6,14 +6,15 @@ and no network.
 
 ## Benchmark results
 
-Measured with CPython 3.12 on a laptop. Treat the numbers as indicative, and run the
-benchmarks on your own hardware with `python benchmarks/bench_retrieval.py` and
-`python benchmarks/bench_runtime.py` from the repository.
+Measured with CPython 3.14.4 on a Windows 11 laptop (AMD64, 20 logical CPUs) with
+mcp-capability-router 3.0.0 and RetrievalLoom 1.0.0. Treat the numbers as
+indicative, and run the benchmarks on your own hardware with
+`python benchmarks/bench_retrieval.py`, `python benchmarks/bench_retrieval.py --scale`
+and `python benchmarks/bench_runtime.py` from the repository.
 
 ### Retrieval
 
-Median latency of one query with `LoomRetriever` and its in-memory index, measured
-with CPython 3.14 on Windows:
+Median latency of one query with `LoomRetriever` and its in-memory index:
 
 | Capabilities | BM25 | Hybrid |
 | ---: | ---: | ---: |
@@ -29,18 +30,37 @@ instead of a model, so it measures the search; a real embedding model adds one
 embedding call per query, and one per new or changed capability. With `BAAI/bge-m3`
 on a CPU, indexing 1,000 capabilities takes about 56 s and a query about 62 ms.
 
+### Large catalogs
+
+`MCPRuntime.retrieve` end to end, with 50 servers sharing the catalog and one
+capability in ten a prompt. "Changed" and "deleted" are the next query after that
+many capabilities changed or were removed, so they include the incremental index
+update:
+
+| Capabilities | Index | Query | One server | Prompts only | 1 changed | 1% changed | 1% deleted | 16 concurrent | Memory |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,000 | 1.9 s | 17 ms | 7 ms | 10 ms | 63 ms | 69 ms | 56 ms | 239 ms | 5 MB |
+| 10,000 | 8.9 s | 20 ms | 18 ms | 20 ms | 88 ms | 187 ms | 112 ms | 325 ms | 32 MB |
+| 50,000 | 43 s | 46 ms | 50 ms | 53 ms | 121 ms | 518 ms | 311 ms | 887 ms | 159 MB |
+| 100,000 | 92 s | 99 ms | 69 ms | 87 ms | 207 ms | 1.2 s | 1.2 s | 1.5 s | 332 MB |
+
+Listing the registry takes under 2 ms even at 100,000 capabilities; the query time
+is the search itself. A query scoped to one server or one capability type still
+costs more than its share of the catalog, because RetrievalLoom evaluates the
+filter for every matching posting of the query terms.
+
 ### Refresh and execution
 
 | Measurement | 1,000 tools | 10,000 tools |
 | --- | ---: | ---: |
-| First refresh | 111 ms | 250 ms |
-| Refresh with nothing changed | 19 ms | 324 ms |
-| `execute` through the full pipeline, median | 5 ?s | 4 ?s |
+| First refresh | 26 ms | 326 ms |
+| Refresh with nothing changed | 19 ms | 198 ms |
+| `execute` through the full pipeline, median | 19 µs | 18 µs |
 
 ## Tuning advice
 
-**Narrow the candidates.** Retrieval time grows linearly with the number of
-candidates. Pass `type` and `server_id` when you know them, and scope agents to the
+**Narrow the candidates.** Retrieval time grows with the number of candidates.
+Pass `type` and `server_id` when you know them, and scope agents to the
 servers they need. `LoomRetriever` indexes each capability once and again only
 when its text changes, and searches only the candidates of each query.
 

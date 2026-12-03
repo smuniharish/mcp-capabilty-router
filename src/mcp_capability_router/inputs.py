@@ -205,8 +205,8 @@ class ExecuteRequest(FrozenModel):
     capability_id: NonEmptyText
     """The ID of the tool."""
 
-    arguments: Mapping[str, Any] = {}
-    """The tool arguments."""
+    arguments: Mapping[str, Any] = Field(default={}, repr=False)
+    """The tool arguments. Left out of the `repr`, since they may hold credentials."""
 
 
 class ResourceTemplateRequest(FrozenModel):
@@ -220,8 +220,9 @@ class ResourceTemplateRequest(FrozenModel):
     capability_id: NonEmptyText
     """The ID of the resource template."""
 
-    arguments: Mapping[str, Text | tuple[Text, ...]] = {}
-    """The values of the template variables; a tuple for list variables."""
+    arguments: Mapping[str, Text | tuple[Text, ...]] = Field(default={}, repr=False)
+    """The values of the template variables; a tuple for list variables. Left out
+    of the `repr`, since they may hold credentials."""
 
 
 class PromptRequest(FrozenModel):
@@ -230,8 +231,9 @@ class PromptRequest(FrozenModel):
     capability_id: NonEmptyText
     """The ID of the prompt."""
 
-    arguments: Mapping[str, Text] = {}
-    """The prompt arguments; MCP prompt arguments are strings."""
+    arguments: Mapping[str, Text] = Field(default={}, repr=False)
+    """The prompt arguments; MCP prompt arguments are strings. Left out of the
+    `repr`, since they may hold credentials."""
 
 
 class ToolRequest(FrozenModel):

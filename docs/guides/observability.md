@@ -1,4 +1,4 @@
-﻿# Metrics, logging, and health
+# Metrics, logging, and health
 
 The runtime reports what it does through metrics, logs, refresh events, and health
 states. None of them needs a particular monitoring stack.

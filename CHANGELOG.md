@@ -37,11 +37,23 @@ All notable changes are recorded here using
 - Server connections are leased, so a refresh or reconnection never closes a
   connection that a call is still using.
 - The `openai` and `pyrefly` pins are raised to 3.63.0 and 1.5.2.
+- `GatewayConfig` omits `server_options` and `code_mode_options` from its `repr`,
+  and URLs in router errors lose their user information, query string, and fragment.
+- Capability IDs are built only by the router; `Capability.capability_id`
+  documents their `<server_id>:<type>:<name>` format.
+- A query whose candidates are all indexed skips reconciling the whole index.
 
 ### Fixed
 
 - Registering, unregistering, and refreshing the same server concurrently leaves
   the runtime consistent.
+- A failed reconnection closes the connection it replaced once no call uses it, and
+  a connection that fails while opening or is cancelled is closed exactly once.
+- A server whose change stream ends, or does not support notifications, is not
+  subscribed to again until it reconnects; transient stream errors retry with
+  backoff from 1 to 30 seconds.
+- The complete LangGraph example reports failed retrieval, discovery,
+  registration, and execution as the answer of the request.
 
 ## [3.0.0]
 

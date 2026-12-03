@@ -84,7 +84,6 @@ from .models import (
     ResourceTemplate,
     Tool,
     capability_server_id,
-    make_capability_id,
 )
 from .otel import OpenTelemetryConfig, TracingMode
 from .refresh import RefreshEventSource, RefreshPolicy
@@ -189,5 +188,4 @@ __all__ = [
     "categorize_failure",
     "document_text",
     "is_retryable",
-    "make_capability_id",
 ]

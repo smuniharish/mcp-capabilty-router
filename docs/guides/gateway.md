@@ -33,7 +33,7 @@ that the configuration sets itself (`name`, `max_results`, `discovery_tools`), r
 | --- | --- |
 | `"search"`, the default | Two tools: `search_tools(query)`, which ranks the tools with the runtime's retriever and returns at most `max_results`, and `call_tool(name, arguments)`, which calls a found tool |
 | `"catalog"` | Every tool of every server, named `<server_id>_<tool>` |
-| `"code"`, experimental | `search`, `get_schema`, and `execute`, which runs Python that calls tools with `await call_tool(name, arguments)` in a sandbox |
+| `"code"`, experimental | `search`, `get_schema`, and `execute`, which runs Python that calls tools with `await call_tool(name, arguments)` in FastMCP's sandbox provider |
 
 Resources and prompts of every server are listed in every mode: prompts named
 `<server_id>_<prompt>`, resources under their own URIs. The search mode
@@ -64,7 +64,11 @@ pip install "mcp-capability-router[codemode]"
 ```
 
 Code mode is experimental in FastMCP. Without the extra,
-`as_mcp_server(GatewayConfig(mode="code"))` raises `ConfigurationError`. Treat the
+`as_mcp_server(GatewayConfig(mode="code"))` raises `ConfigurationError`.
+
+The default sandbox provider runs scripts in Monty, an interpreter with resource
+limits, inside the gateway process: it is not an OS, process, or container boundary.
+Pass a `sandbox_provider` in `code_mode_options` for stronger isolation, and treat any
 sandbox as defense in depth, not as authorization: keep write policies in interceptors.
 
 ## Security
@@ -72,7 +76,12 @@ sandbox as defense in depth, not as authorization: keep write policies in interc
 The gateway can call every tool of every registered server.
 
 - Serve it over HTTP only behind authentication, for example with FastMCP's `auth`.
+  The router does not authenticate callers itself; authorization beyond that is up to
+  your interceptors.
 - Serve one gateway per tenant or trust boundary, from that boundary's runtime.
+- `ToolResultCache` partitions results by the access token of the caller (client,
+  subject, and scopes), so authenticated callers never share cached results.
+  Without authentication every caller shares one partition.
 - Enforce policies in [interceptors](security.md#restrict-tools); they apply to
   gateway calls like to any other.
 

@@ -26,7 +26,7 @@ async def test_accepts_queues_async_iterables_and_mode_names() -> None:
     RefreshPolicy(change_events=events())
     policy = RefreshPolicy(
         interval=0.5,
-        mode="full",  # type: ignore[arg-type]
+        mode="full",
         config=RefreshConfig(max_concurrency=2),
         event_handlers=(record,),
     )

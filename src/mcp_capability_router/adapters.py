@@ -186,7 +186,7 @@ class FastMCPAdapter(MCPAdapter):
             replacement = translate_error(error)
             if replacement is error:
                 raise
-            raise replacement from error
+            raise replacement  # noqa: B904 - `translate_error` chains it
 
     async def call_tool(self, name: str, arguments: Mapping[str, Any]) -> CallToolResult:
         """Call the tool `name` and return its result.

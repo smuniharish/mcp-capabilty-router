@@ -19,9 +19,9 @@ from mcp_capability_router import (
     categorize_failure,
     errors,
     is_retryable,
-    make_capability_id,
 )
 from mcp_capability_router._internal.discovery import discover_capabilities
+from mcp_capability_router._internal.ids import make_id
 from mcp_capability_router._internal.naming import (
     qualified_tool_name,
     split_qualified_tool_name,
@@ -89,6 +89,6 @@ def test_discovery_assigns_unique_ids_or_rejects_duplicates(
         return
     capabilities = asyncio.run(discover_capabilities(adapter, server_id))
     assert [capability.capability_id for capability in capabilities] == [
-        make_capability_id(server_id, "tool", name)  # type: ignore[arg-type]
+        make_id(server_id, "tool", name)  # type: ignore[arg-type]
         for name in names
     ]

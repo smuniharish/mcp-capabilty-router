@@ -48,8 +48,9 @@ await runtime.register(
 - A prebuilt `fastmcp.Client` on an earlier connection reports nothing; forward its
   notifications to a queue passed as `change_events` instead.
 - After each reconnection the runtime listens again and refreshes once to catch up.
-  A lost stream replaces the connection; other failures retry with backoff from 1 to
-  30 seconds, logged as warnings.
+  A connection that cannot announce changes is not subscribed to again. A lost stream
+  replaces the connection; other transient failures retry with backoff from 1 to 30
+  seconds, logged as warnings. Permanent failures wait for the next connection.
 - Announcements or change events that arrive during a refresh trigger one more
   refresh, not one each.
 - Custom adapters report announcements by overriding `MCPAdapter.changes`.

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import importlib.util
 import json
@@ -10,7 +11,9 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from fastmcp import Client, FastMCP
 from fastmcp.exceptions import ToolError
+from fastmcp.server.auth.providers.jwt import StaticTokenVerifier
 from fastmcp.server.transforms import Namespace
+from fastmcp.utilities.tests import asgi_server
 from fastmcp.utilities.types import Image
 from mcp import types
 from mcp.shared.exceptions import MCPError
@@ -28,6 +31,7 @@ from mcp_capability_router import (
     RuntimeClosedError,
     RuntimeConfig,
     ServerRequest,
+    ToolResultCache,
 )
 from mcp_capability_router.gateway import _describe
 from tests.support import (
@@ -170,7 +174,7 @@ class TestCatalogMode:
             assert failed.is_error
             assert failed.content[0].text == (  # type: ignore[union-attr]
                 "ToolExecutionError: Error calling tool 'fail': out of stock"
-            )  # type: ignore[union-attr]
+            )
             with pytest.raises(ToolError, match="Unknown tool"):
                 await client.call_tool("demo_missing", {})
 
@@ -438,6 +442,86 @@ class TestPolicies:
             "weather:resource_template:weather://{city}/current{?units}",
             "demo:prompt:summarize",
         ]
+
+
+class TestClients:
+    """Callers of one gateway stay apart, and closing its runtime ends their calls."""
+
+    async def test_authenticated_callers_never_share_cached_results(self) -> None:
+        counter = FastMCP("counter")
+        calls = 0
+
+        @counter.tool(annotations={"readOnlyHint": True})
+        def lookup(key: str) -> str:
+            """Look up a key."""
+            nonlocal calls
+            calls += 1
+            return f"{key}#{calls}"
+
+        tokens = {
+            "alice-token": {"client_id": "app", "sub": "alice", "scopes": []},
+            "bob-token": {"client_id": "app", "sub": "bob", "scopes": []},
+        }
+        runtime = MCPRuntime(RuntimeConfig(interceptors=[ToolResultCache()]))
+        await runtime.register(
+            RegisterServerRequest(
+                server_id="counter", target=counter, refresh=RefreshPolicy(on_register=True)
+            )
+        )
+        gateway = runtime.as_mcp_server(
+            GatewayConfig(mode="catalog", server_options={"auth": StaticTokenVerifier(tokens)})
+        )
+        async with runtime, asgi_server(gateway) as served:
+            async with (
+                served.client(auth="alice-token") as alice,
+                served.client(auth="bob-token") as bob,
+            ):
+                first = await asyncio.gather(
+                    alice.call_tool("counter_lookup", {"key": "k"}),
+                    bob.call_tool("counter_lookup", {"key": "k"}),
+                )
+                again = await asyncio.gather(
+                    alice.call_tool("counter_lookup", {"key": "k"}),
+                    bob.call_tool("counter_lookup", {"key": "k"}),
+                )
+            assert [result.data for result in again] == [result.data for result in first]
+            assert sorted(result.data for result in first) == ["k#1", "k#2"]
+            assert calls == 2
+            with pytest.raises(MCPError, match="error response"):
+                async with served.client(auth="mallory-token") as mallory:
+                    await mallory.list_tools()
+
+    async def test_closing_the_runtime_finishes_active_calls_and_refuses_new_ones(
+        self,
+    ) -> None:
+        slow = FastMCP("slow")
+        started, release = asyncio.Event(), asyncio.Event()
+
+        @slow.tool
+        async def wait() -> str:
+            """Wait until released."""
+            started.set()
+            await release.wait()
+            return "done"
+
+        runtime = MCPRuntime()
+        await runtime.register(
+            RegisterServerRequest(
+                server_id="slow", target=slow, refresh=RefreshPolicy(on_register=True)
+            )
+        )
+        async with Client(runtime.as_mcp_server(CATALOG)) as client:
+            active = asyncio.create_task(client.call_tool("slow_wait", {}))
+            await started.wait()
+            closing = asyncio.create_task(runtime.close())
+            await asyncio.sleep(0)
+            assert not closing.done()
+            release.set()
+            assert (await active).data == "done"
+            await closing
+            refused = await client.call_tool("slow_wait", {}, raise_on_error=False)
+            assert refused.is_error
+            assert "Unknown tool" in refused.content[0].text  # type: ignore[union-attr]
 
 
 class TestServerOptions:

@@ -118,8 +118,15 @@ await runtime.register(
   earlier connections forward its notifications with `change_events` instead.
 - Announcements are not replayed, so after each reconnection the runtime listens to
   the new connection and refreshes once to catch up.
-- If the stream of announcements is lost, the connection is replaced. Other failures
-  are logged as warnings and retried after 1 second, doubling up to 30 seconds.
+- A connection that cannot announce changes, or whose announcements end, is not
+  subscribed to again; the runtime listens to the next connection.
+- If the stream of announcements is lost, the connection is replaced. Other
+  transient failures, such as timeouts, are logged as warnings and retried after 1
+  second, doubling up to 30 seconds and back to 1 second once the server announces
+  again.
+- Permanent failures, such as a rejected subscription or credentials, are logged
+  once; the runtime listens again after the next reconnection, or once an operation
+  connects the server.
 - Announcements that arrive while a refresh runs trigger one more refresh, not one
   each.
 - Listening bypasses the interceptors and the resilience policy, which apply to the

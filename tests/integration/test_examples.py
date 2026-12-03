@@ -276,3 +276,139 @@ async def test_any_framework(capsys: pytest.CaptureFixture[str]) -> None:
     assert "Globex" in tool_messages[0]["content"]
     assert tool_messages[1]["content"] == "error: no tool named 'unknown_tool'"
     assert "inv-2" in tool_messages[2]["content"]
+
+
+class TestLangGraphComplete:
+    """The complete LangGraph workflow of example 28 handles every outcome explicitly."""
+
+    @staticmethod
+    def directory(answer: Any) -> Any:
+        from fastmcp import FastMCP
+        from fastmcp.exceptions import ToolError
+
+        server = FastMCP("directory")
+
+        @server.tool
+        def find_server(topic: str) -> Any:
+            """Name the MCP server that owns a topic."""
+            if isinstance(answer, Exception):
+                raise ToolError(str(answer))
+            return answer
+
+        return server
+
+    @staticmethod
+    async def runtime(directory: Any) -> Any:
+        from mcp_capability_router import MCPRuntime, RefreshPolicy, RegisterServerRequest
+
+        module = load("28_langgraph_complete.py")
+        runtime = MCPRuntime()
+        for server_id, server in (("crm", module.crm_server()), ("directory", directory)):
+            await runtime.register(
+                RegisterServerRequest(
+                    server_id=server_id, target=server, refresh=RefreshPolicy(on_register=True)
+                )
+            )
+        return module, runtime
+
+    @staticmethod
+    def refund() -> dict[str, Any]:
+        from mcp_capability_router import CapabilityType
+
+        return {
+            "request": "refund a paid invoice",
+            "kind": CapabilityType.TOOL,
+            "arguments": {"invoice_id": "inv-1", "amount": 50},
+        }
+
+    async def test_runs_every_capability_kind(self, capsys: pytest.CaptureFixture[str]) -> None:
+        await load("28_langgraph_complete.py").main()
+        out = capsys.readouterr().out
+        for expected in (
+            "crm:tool:search_customers -> [",
+            'crm:resource:crm://schema/customer -> {"id": "string"',
+            "crm:prompt:follow_up -> Write a short, friendly follow-up email to Acme Corp",
+            "registered 'billing', named by the directory",
+            'billing:tool:issue_refund -> {"invoice_id":"inv-1","refunded":50}',
+            "crm:tool:update_customer_email failed: ToolExecutionError:",
+            "crm:prompt:follow_up failed: InvalidRequestError: prompt 'follow_up' requires",
+            "crm:tool:merge_customers -> merged c-200 into c-100",
+        ):
+            assert expected in out
+
+    @pytest.mark.parametrize(
+        ("answer", "error"),
+        [
+            ({"server_id": "payments"}, "server 'payments' is not allowed"),
+            ({"server": "billing"}, "the directory named no server"),
+            ("billing", "the directory named no server"),
+            ({"server_id": 7}, "the directory named no server"),
+            (RuntimeError("directory offline"), "ToolExecutionError"),
+        ],
+        ids=["untrusted", "missing", "text", "not-a-string", "failing"],
+    )
+    async def test_untrusted_or_invalid_directory_answers_register_nothing(
+        self, answer: Any, error: str
+    ) -> None:
+        module, runtime = await self.runtime(self.directory(answer))
+        async with runtime:
+            state = await module.build_workflow(runtime).ainvoke(self.refund())
+            assert state["discovered"] is True
+            assert state["answer"].startswith("no match failed: ")
+            assert error in state["answer"]
+            assert sorted(runtime.servers) == ["crm", "directory"]
+
+    async def test_failed_registration_is_reported(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from mcp_capability_router import ConfigurationError
+
+        module, runtime = await self.runtime(self.directory({"server_id": "billing"}))
+
+        async def refuse(request: Any) -> None:
+            msg = f"refused {request.server_id}"
+            raise ConfigurationError(msg)
+
+        async with runtime:
+            monkeypatch.setattr(runtime, "register", refuse)
+            state = await module.build_workflow(runtime).ainvoke(self.refund())
+            assert state["answer"] == "no match failed: ConfigurationError: refused billing"
+            assert "billing" not in runtime.servers
+
+    async def test_each_request_starts_from_a_fresh_state(self) -> None:
+        from mcp_capability_router import CapabilityType
+
+        module, runtime = await self.runtime(self.directory({"server_id": "billing"}))
+        async with runtime:
+            workflow = module.build_workflow(runtime)
+            prompt = {"request": "draft a follow-up email", "kind": CapabilityType.PROMPT}
+            failed = await workflow.ainvoke({**prompt, "arguments": {"customer_name": "Globex"}})
+            assert "InvalidRequestError" in failed["error"]
+            rendered = await workflow.ainvoke(
+                {**prompt, "arguments": {"customer_name": "Globex", "topic": "pricing"}}
+            )
+            assert "error" not in rendered
+            assert "Globex" in rendered["answer"]
+            refunded = await workflow.ainvoke(self.refund())
+            again = await workflow.ainvoke(self.refund())
+            assert refunded["discovered"] is True
+            assert "discovered" not in again
+            assert refunded["answer"] == again["answer"]
+            assert again["answer"].startswith("billing:tool:issue_refund -> ")
+
+    async def test_closing_the_runtime_ends_the_workflow_cleanly(self) -> None:
+        import asyncio
+
+        from mcp_capability_router import CapabilityType
+
+        module, runtime = await self.runtime(self.directory({"server_id": "billing"}))
+        workflow = module.build_workflow(runtime)
+        await workflow.ainvoke(self.refund())
+        await runtime.close()
+        state = await workflow.ainvoke(
+            {"request": "search customers", "kind": CapabilityType.TOOL, "arguments": {}}
+        )
+        assert "RuntimeClosedError" in state["answer"]
+        assert not [
+            task
+            for task in asyncio.all_tasks()
+            if task.get_name().startswith("mcp-capability-router")
+        ]

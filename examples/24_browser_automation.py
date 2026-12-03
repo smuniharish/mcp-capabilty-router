@@ -7,7 +7,8 @@ requests to its tools, opens a page, and reads its title.
 
 Requires Node.js with npx on PATH, network access for the first download, and
 a browser that Playwright can drive, such as `chrome`, `msedge`, `firefox`, or
-`chromium` (install it with `npx playwright install chromium`):
+`chromium` (install it with
+`npx @playwright/mcp@latest install-browser chrome-for-testing`):
 
     MCP_ROUTER_EXAMPLE_BROWSER=chromium
 """

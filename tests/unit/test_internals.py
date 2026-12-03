@@ -36,7 +36,7 @@ from mcp_capability_router._internal.sources import CapabilitySource, RegistryOp
 from tests.support import FakeAdapter, mcp_prompt, mcp_resource, mcp_tool, tool
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Sequence
+    from collections.abc import Collection, Iterator, Sequence
 
 
 class TestDiscovery:
@@ -385,6 +385,210 @@ class TestServerHandle:
         assert "Closing a retired adapter of server 's' failed" in caplog.text
         with pytest.raises(RuntimeError, match="final"):
             await handle.close()
+
+    async def test_a_failed_reconnect_closes_the_unleased_adapter(self) -> None:
+        adapters = _Adapters(fail_from=2)
+        handle = ServerHandle("s", adapters)
+        await handle.connect()
+        with pytest.raises(ConnectionError, match="refused"):
+            await handle.reconnect()
+        assert [adapter.closes for adapter in adapters] == [1, 1]
+        assert handle._retired == set()
+        adapters.fail_from = None
+        assert await _current(handle) is adapters[2]
+        await handle.close()
+        assert [adapter.closes for adapter in adapters] == [1, 1, 1]
+
+    async def test_a_failed_reconnect_closes_a_leased_adapter_after_its_operations(
+        self,
+    ) -> None:
+        adapters = _Adapters(fail_from=2)
+        handle = ServerHandle("s", adapters)
+        async with handle.lease() as held:
+            with pytest.raises(ConnectionError, match="refused"):
+                await handle.reconnect()
+            assert held is adapters[0]
+            assert adapters[0].closes == 0
+        assert [adapter.closes for adapter in adapters] == [1, 1]
+        assert handle._retired == set()
+        await handle.close()
+
+    async def test_consecutive_failed_reconnects_close_every_adapter_once(self) -> None:
+        adapters = _Adapters(fail_from=2)
+        handle = ServerHandle("s", adapters)
+        await handle.connect()
+        for _ in range(3):
+            with pytest.raises(ConnectionError, match="refused"):
+                await handle.reconnect()
+        assert [adapter.closes for adapter in adapters] == [1, 1, 1, 1]
+        await handle.close()
+        assert [adapter.closes for adapter in adapters] == [1, 1, 1, 1]
+
+    async def test_a_reconnect_during_the_first_connection_replaces_it(self) -> None:
+        gate = asyncio.Event()
+        adapters = _Adapters(gate=gate)
+        handle = ServerHandle("s", adapters)
+        connecting = asyncio.create_task(handle.connect())
+        await adapters.started.wait()
+        reconnecting = asyncio.create_task(handle.reconnect())
+        await asyncio.sleep(0)
+        gate.set()
+        await asyncio.gather(connecting, reconnecting)
+        assert len(adapters) == 2
+        assert adapters[0].closes == 1
+        assert await _current(handle) is adapters[1]
+        await handle.close()
+
+    async def test_close_during_a_reconnect_closes_both_adapters(self) -> None:
+        gate = asyncio.Event()
+        adapters = _Adapters(gate=gate, gate_from=2)
+        handle = ServerHandle("s", adapters)
+        await handle.connect()
+        reconnecting = asyncio.create_task(handle.reconnect())
+        await adapters.started.wait()
+        await handle.close()
+        with pytest.raises(ServerNotFoundError, match="is closed"):
+            await reconnecting
+        assert [adapter.closes for adapter in adapters] == [1, 1]
+        assert adapters[1].connects == 0
+        assert handle._connecting is None
+        with pytest.raises(ServerNotFoundError, match="is closed"):
+            await handle.connect()
+
+    async def test_a_partially_initialized_adapter_is_closed_when_connecting_fails(
+        self,
+    ) -> None:
+        class Partial(FakeAdapter):
+            def __init__(self) -> None:
+                super().__init__()
+                self.session: object | None = None
+
+            async def connect(self) -> None:
+                self.session = object()
+                raise ConnectionError("handshake failed")
+
+            async def close(self) -> None:
+                await super().close()
+                self.session = None
+
+        adapter = Partial()
+        handle = ServerHandle("s", lambda: adapter)
+        with pytest.raises(ConnectionError, match="handshake failed"):
+            await handle.connect()
+        assert (adapter.closes, adapter.session) == (1, None)
+        assert handle._current is None
+
+    async def test_a_cancelled_waiter_does_not_cancel_the_shared_connection(self) -> None:
+        gate = asyncio.Event()
+        adapters = _Adapters(gate=gate)
+        handle = ServerHandle("s", adapters)
+        cancelled = asyncio.create_task(handle.connect())
+        waiting = asyncio.create_task(handle.connect())
+        await adapters.started.wait()
+        cancelled.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await cancelled
+        gate.set()
+        await waiting
+        assert len(adapters) == 1
+        assert adapters[0].connects == 1
+        await handle.close()
+        assert adapters[0].closes == 1
+
+    async def test_close_cancels_a_connection_in_progress_and_closes_its_adapter(
+        self,
+    ) -> None:
+        adapters = _Adapters(gate=asyncio.Event())
+        handle = ServerHandle("s", adapters)
+        connecting = asyncio.create_task(handle.connect())
+        await adapters.started.wait()
+        await handle.close()
+        with pytest.raises(ServerNotFoundError, match="is closed"):
+            await connecting
+        assert (adapters[0].connects, adapters[0].closes) == (0, 1)
+
+    async def test_a_cancelled_close_of_an_adapter_is_not_closed_again(self) -> None:
+        closing = asyncio.Event()
+
+        class Stuck(FakeAdapter):
+            async def close(self) -> None:
+                await super().close()
+                closing.set()
+                await asyncio.Event().wait()
+
+        adapter = Stuck()
+        handle = ServerHandle("s", lambda: adapter)
+        await handle.connect()
+        task = asyncio.create_task(handle.close())
+        await closing.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        await handle.close()
+        assert adapter.closes == 1
+        assert handle._retired == set()
+
+    async def test_concurrent_discards_reconnects_and_close_close_each_adapter_once(
+        self,
+    ) -> None:
+        adapters = _Adapters()
+        handle = ServerHandle("s", adapters)
+        current = await _current(handle)
+        await asyncio.gather(
+            handle.discard(current),
+            handle.discard(current),
+            handle.reconnect(),
+            handle.reconnect(),
+        )
+        await asyncio.gather(handle.close(), handle.close())
+        assert all(adapter.closes == 1 for adapter in adapters)
+
+
+class _Adapters:
+    """An adapter factory that records its adapters.
+
+    Adapters from the `fail_from`-th on fail to connect; from the `gate_from`-th
+    on, connecting waits for `gate`, after setting `started`.
+    """
+
+    def __init__(
+        self,
+        *,
+        fail_from: int | None = None,
+        gate: asyncio.Event | None = None,
+        gate_from: int = 1,
+    ) -> None:
+        self.created: list[FakeAdapter] = []
+        self.fail_from = fail_from
+        self.gate = gate
+        self.gate_from = gate_from
+        self.started = asyncio.Event()
+
+    def __call__(self) -> FakeAdapter:
+        number = len(self.created) + 1
+        factory = self
+
+        class Adapter(FakeAdapter):
+            async def connect(self) -> None:
+                if factory.gate is not None and number >= factory.gate_from:
+                    factory.started.set()
+                    await factory.gate.wait()
+                await super().connect()
+
+        adapter = Adapter()
+        if self.fail_from is not None and number >= self.fail_from:
+            adapter.failures["connect"] = [ConnectionError("refused")]
+        self.created.append(adapter)
+        return adapter
+
+    def __getitem__(self, index: int) -> FakeAdapter:
+        return self.created[index]
+
+    def __iter__(self) -> Iterator[FakeAdapter]:
+        return iter(self.created)
+
+    def __len__(self) -> int:
+        return len(self.created)
 
 
 class TestSources:

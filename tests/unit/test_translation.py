@@ -119,8 +119,8 @@ def test_keeps_url_credentials_out_of_transport_errors() -> None:
     )
     message = str(translate_error(error))
     assert "s3cr3t" not in message
-    assert "'https://mcp.example.com/mcp#top'" in message
+    assert "'https://mcp.example.com/mcp'" in message
     connect = httpx2.ConnectError(f"cannot reach {url}")
-    assert str(translate_error(connect)) == "cannot reach https://mcp.example.com/mcp#top"
+    assert str(translate_error(connect)) == "cannot reach https://mcp.example.com/mcp"
     assert redact_urls("see http://host/path and ws://a@b?c=d") == "see http://host/path and ws://b"
     assert str(translate_error(OSError())) == "OSError"

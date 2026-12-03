@@ -18,7 +18,7 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
@@ -58,13 +58,14 @@ class OperationContext:
         operation: The operation.
         capability: The capability being used, for tool calls, resource reads,
             and prompt renders.
-        arguments: The arguments of a tool call or prompt render.
+        arguments: The arguments of a tool call or prompt render. Left out of
+            the `repr`, since they may hold credentials.
     """
 
     server_id: str
     operation: Operation
     capability: Capability | None = None
-    arguments: Mapping[str, Any] | None = None
+    arguments: Mapping[str, Any] | None = field(default=None, repr=False)
 
 
 class MCPAdapter(ABC):

@@ -9,7 +9,7 @@ Without a configuration it uses `GatewayConfig()`.
 | --- | --- |
 | `"search"` (default) | `search_tools(query)`, ranked by the runtime's retriever, and `call_tool(name, arguments)` |
 | `"catalog"` | Every tool of every server, named `<server_id>_<tool>` |
-| `"code"` (experimental, `codemode` extra) | `search`, `get_schema`, and `execute`, which runs Python calling `await call_tool(name, arguments)` in a sandbox |
+| `"code"` (experimental, `codemode` extra) | `search`, `get_schema`, and `execute`, which runs Python calling `await call_tool(name, arguments)` in FastMCP's sandbox provider |
 
 Resources and prompts are listed in every mode.
 
@@ -32,9 +32,13 @@ await gateway.run_async(transport="http", host="127.0.0.1", port=8000)  # served
   `Namespace`), `providers`, auth, and so on. `search_options` go to the search
   transform and `code_mode_options` to code mode.
 - Serve over HTTP only behind authentication; the gateway can call every
-  registered tool. Prefer one gateway per trust boundary.
-- Code mode raises `ConfigurationError` without the `codemode` extra. Treat the
-  sandbox as defense in depth, not as authorization: keep write policies in
+  registered tool. Prefer one gateway per trust boundary. `ToolResultCache`
+  partitions by the caller's access token, so authenticated callers never share
+  cached results.
+- `repr(GatewayConfig)` leaves out `server_options` and `code_mode_options`.
+- Code mode raises `ConfigurationError` without the `codemode` extra. Its default
+  sandbox (Monty) is an in-process interpreter, not an OS or container boundary:
+  pass a `sandbox_provider` for stronger isolation, and keep write policies in
   interceptors.
 - Building blocks: `RouterProvider(runtime)` (the runtime's capabilities as FastMCP
   components) and `RouterSearchTransform(RouterSearchConfig(runtime=runtime))`

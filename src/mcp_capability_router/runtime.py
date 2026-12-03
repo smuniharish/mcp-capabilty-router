@@ -27,6 +27,7 @@ from refresh_engine import (
 )
 
 from ._internal.discovery import discover_capabilities
+from ._internal.ids import make_id
 from ._internal.metrics import ServerScopedSink
 from ._internal.naming import qualified_tool_name, split_qualified_tool_name
 from ._internal.pipeline import OperationPipeline
@@ -77,9 +78,9 @@ from .models import (
     ResourceTemplate,
     Tool,
     capability_server_id,
-    make_capability_id,
 )
 from .registry import InMemoryRegistry
+from .resilience import is_retryable
 from .retrieval import LoomRetriever
 from .tools import RoutedTool
 
@@ -132,23 +133,42 @@ async def _cancel(task: asyncio.Task[None]) -> None:
 
 
 async def _relay_changes(
+    server_id: str,
     adapter: MCPAdapter,
     retired: asyncio.Event,
     changes: asyncio.Queue[None],
     heard: Callable[[], None],
 ) -> None:
-    """Queue one item for each announcement of `adapter` until it is retired."""
+    """Queue one item for each announcement of `adapter` until it is retired.
+
+    An adapter whose announcements end, because it cannot announce changes or
+    its stream ended, or fail permanently is not listened to again; its
+    successor is.
+
+    Raises:
+        Exception: A transient failure of the announcements (`is_retryable`).
+    """
 
     async def relay() -> None:
-        async with contextlib.aclosing(adapter.changes()) as announcements:
-            async for _ in announcements:
-                heard()
-                changes.put_nowait(None)
-        # The adapter cannot announce changes; its successor may.
+        try:
+            async with contextlib.aclosing(adapter.changes()) as announcements:
+                async for _ in announcements:
+                    heard()
+                    changes.put_nowait(None)
+        except Exception as error:
+            if is_retryable(error):
+                raise
+            logger.warning(
+                "The changes of server %r cannot be watched until it reconnects: %s",
+                server_id,
+                error,
+            )
         await retired.wait()
 
-    relaying = asyncio.create_task(relay())
-    replaced = asyncio.create_task(retired.wait())
+    relaying = asyncio.create_task(relay(), name=f"mcp-capability-router:{server_id}:relay")
+    replaced = asyncio.create_task(
+        retired.wait(), name=f"mcp-capability-router:{server_id}:relay-retired"
+    )
     try:
         await asyncio.wait((relaying, replaced), return_when=asyncio.FIRST_COMPLETED)
     finally:
@@ -679,7 +699,7 @@ class MCPRuntime:
             self._ensure_open()
             candidates = split_qualified_tool_name(name, self.servers)
         ids = [
-            make_capability_id(candidate, CapabilityType.TOOL, tool_name)
+            make_id(candidate, CapabilityType.TOOL, tool_name)
             for candidate, tool_name in candidates
         ]
         found = await self.registry.get_many(ids)
@@ -952,11 +972,18 @@ class MCPRuntime:
                 await asyncio.gather(reader, return_exceptions=True)
 
     async def _listen(self, handle: ServerHandle, changes: asyncio.Queue[None]) -> None:
-        # Listens to each adapter of the server in turn, until the server closes.
+        """Listen to each adapter of the server in turn, until the server closes.
+
+        Transient failures (`is_retryable`) are retried after a delay that
+        doubles from `_LISTEN_RETRY_DELAY` up to `_LISTEN_RETRY_MAX_DELAY`, and
+        restarts at the first once the server announces again; a lost
+        connection is replaced first. After a permanent failure to connect, the
+        listener waits until an operation connects the server.
+        """
+        server_id = handle.server_id
         delay = _LISTEN_RETRY_DELAY
 
         def heard() -> None:
-            # The server announces again, so a later failure starts a new backoff.
             nonlocal delay
             delay = _LISTEN_RETRY_DELAY
 
@@ -970,7 +997,7 @@ class MCPRuntime:
                         changes.put_nowait(None)
                     resumed = True
                     try:
-                        await _relay_changes(adapter, retired, changes, heard)
+                        await _relay_changes(server_id, adapter, retired, changes, heard)
                     except (ServerConnectionError, ConnectionError):
                         broken = adapter
                         raise
@@ -979,9 +1006,21 @@ class MCPRuntime:
             except Exception as error:
                 if broken is not None:
                     await handle.discard(broken)
+                if not is_retryable(error):
+                    logger.warning(
+                        "Listening to the changes of server %r failed; listening again "
+                        "once it connects: %s",
+                        server_id,
+                        error,
+                    )
+                    try:
+                        await handle.connected()
+                    except ServerNotFoundError:
+                        return
+                    continue
                 logger.warning(
                     "Listening to the changes of server %r failed, retrying in %.0f s: %s",
-                    handle.server_id,
+                    server_id,
                     delay,
                     error,
                 )

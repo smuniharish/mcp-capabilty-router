@@ -16,6 +16,4 @@
 
 ::: mcp_capability_router.HealthState
 
-::: mcp_capability_router.make_capability_id
-
 ::: mcp_capability_router.capability_server_id

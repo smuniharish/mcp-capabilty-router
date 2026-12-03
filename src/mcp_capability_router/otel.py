@@ -155,15 +155,18 @@ class OpenTelemetryInterceptor(Interceptor):
             attributes["gen_ai.prompt.name"] = capability.name
             target = capability.name
         elif isinstance(capability, Resource):
-            attributes["mcp.resource.uri"] = capability.uri
-            target = capability.uri
+            # Servers may put credentials in the user information or query of a URI.
+            attributes["mcp.resource.uri"] = redact_urls(capability.uri)
+            target = attributes["mcp.resource.uri"]
         elif isinstance(capability, ResourceTemplate):
             # The template, not the URI it expands to, which may carry the values
             # of its variables.
             attributes["mcp_capability_router.resource.uri_template"] = capability.uri_template
             target = capability.uri_template
         if capability is not None:
-            attributes["mcp_capability_router.capability_id"] = capability.capability_id
+            attributes["mcp_capability_router.capability_id"] = redact_urls(
+                capability.capability_id
+            )
         with self._tracer.start_as_current_span(
             f"{method} {target}",
             kind=SpanKind.CLIENT,

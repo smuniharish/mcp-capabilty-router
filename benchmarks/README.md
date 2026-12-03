@@ -18,27 +18,32 @@ measures the retriever, not the embedding model. Set
 `sentence-transformers:models/bge-m3` with the `models` dependency group, to add a
 mode with a real embedding model on catalogs of 100 and 1,000 capabilities.
 
-`--scale` registers 50 servers that share 1,000 to 100,000 capabilities and runs
-`MCPRuntime.retrieve` end to end. It reports the time to list the registry, the
-first query (which indexes the catalog), the median query over the whole catalog
-and over one server, a query after 1% of the capabilities changed, 16 concurrent
-queries, and the memory that the registry and the index retain. Memory is measured
-in a separate run, because tracing every allocation slows indexing severalfold. One
-run on a Windows laptop with Python 3.14:
+`--scale` registers 50 servers that share 1,000 to 100,000 capabilities, one in
+ten a prompt, and runs `MCPRuntime.retrieve` end to end. It prints the environment,
+then reports the time to list the registry, the first query (which indexes the
+catalog), the median query over the whole catalog, over one server and over the
+prompts only, the query after one capability changed, after 1% changed and after
+1% were deleted, 16 concurrent queries, and the memory that the registry and the
+index retain. Memory is measured in a separate run, because tracing every
+allocation slows indexing severalfold. One run with Python 3.14.4 on Windows 11
+(AMD64, 20 logical CPUs), mcp-capability-router 3.0.0 and RetrievalLoom 1.0.0:
 
-| Capabilities | List | Index | Query | One server | After 1% changed | 16 concurrent | Memory |
-| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1,000 | 0.0 ms | 2.1 s | 25 ms | 13 ms | 89 ms | 379 ms | 5 MB |
-| 10,000 | 0.0 ms | 9.4 s | 38 ms | 38 ms | 251 ms | 570 ms | 32 MB |
-| 50,000 | 0.3 ms | 42 s | 58 ms | 76 ms | 645 ms | 1.3 s | 160 MB |
-| 100,000 | 1.4 ms | 92 s | 160 ms | 123 ms | 1.6 s | 2.2 s | 334 MB |
+| Capabilities | List | Index | Query | One server | Prompts | 1 changed | 1% changed | 1% deleted | 16 concurrent | Memory |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,000 | 0.0 ms | 1.9 s | 17 ms | 7 ms | 10 ms | 63 ms | 69 ms | 56 ms | 239 ms | 5 MB |
+| 10,000 | 0.0 ms | 8.9 s | 20 ms | 18 ms | 20 ms | 88 ms | 187 ms | 112 ms | 325 ms | 32 MB |
+| 50,000 | 0.3 ms | 43 s | 46 ms | 50 ms | 53 ms | 121 ms | 518 ms | 311 ms | 887 ms | 159 MB |
+| 100,000 | 1.6 ms | 92 s | 99 ms | 69 ms | 87 ms | 207 ms | 1.2 s | 1.2 s | 1.5 s | 332 MB |
 
 Indexing is a one-time cost per capability of under 1 ms, which grows linearly with
 the catalog; later refreshes index only what changed. RetrievalLoom writes each
 batch of documents in a few statements, so the cost is Python work per document
 (validating, hashing and serializing its versions, lineage and index coverage),
-not database round trips. Queries scoped to a few servers filter on the server
-instead of listing every candidate capability.
+not database round trips. Queries scoped to a server or a capability type list only
+that slice of the registry, and the retriever skips reconciling the whole index when
+every candidate is already indexed. Scoped queries still cost more than their share
+of the catalog, because RetrievalLoom evaluates the filter for every posting that
+matches the query terms.
 
 `bench_runtime.py` refreshes a server with 1,000 and 10,000 tools twice (the
 second refresh finds nothing changed) and reports the median latency of

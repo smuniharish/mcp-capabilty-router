@@ -44,23 +44,6 @@ class HealthState(StrEnum):
     """The circuit is open and operations are rejected without calling the server."""
 
 
-def make_capability_id(server_id: str, type: CapabilityType, name: str) -> str:
-    """Build the ID of a discovered capability.
-
-    The ID has the form `<server_id>:<type>:<name>`, where `name` is the tool or
-    prompt name, the resource URI, or the URI template of a resource template.
-
-    Args:
-        server_id: The ID of the server that offers the capability.
-        type: The kind of capability.
-        name: The tool or prompt name, the resource URI, or the URI template.
-
-    Returns:
-        The capability ID.
-    """
-    return f"{server_id}:{CapabilityType(type).value}:{name}"
-
-
 def capability_server_id(capability_id: str) -> str:
     """Return the ID of the server of a capability: the part of its ID before the first `:`."""
     return capability_id.split(":", 1)[0]
@@ -75,7 +58,9 @@ class Capability:
     set `type`.
 
     Attributes:
-        capability_id: Unique ID; see `make_capability_id`.
+        capability_id: Unique ID of the form `<server_id>:<type>:<name>`, where
+            `name` is the tool or prompt name, the resource URI, or the URI
+            template of a resource template.
         server_id: ID of the server that offers the capability.
         type: The kind of capability.
         name: Name of the tool or prompt, or the name of the resource.

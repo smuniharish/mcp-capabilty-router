@@ -14,7 +14,7 @@ from mcp_capability_router.integrations.langchain import CapabilityRoutingMiddle
 | Page | Contents |
 | --- | --- |
 | [Runtime](runtime.md) | `MCPRuntime`, `RuntimeConfig`, `RoutedTool`, and the request models such as `RegisterServerRequest` and `RetrieveRequest` |
-| [Capabilities](models.md) | `Capability`, `Tool`, `Resource`, `ResourceTemplate`, `Prompt`, `PromptArgument`, `CapabilityType`, `HealthState`, `make_capability_id`, and `capability_server_id` |
+| [Capabilities](models.md) | `Capability`, `Tool`, `Resource`, `ResourceTemplate`, `Prompt`, `PromptArgument`, `CapabilityType`, `HealthState`, and `capability_server_id` |
 | [Refresh policies](refresh.md) | `RefreshPolicy` and `RefreshEventSource` |
 | [Retrieval](retrieval.md) | `LoomRetriever`, `LoomRetrieverConfig`, `Embedder`, and `document_text` |
 | [Registries](registry.md) | `InMemoryRegistry` |

@@ -493,7 +493,7 @@ class LoomRetriever(CapabilityRetriever):
         if not candidates:
             return []
         by_id = {capability.capability_id: capability for capability in candidates}
-        engine = await self._index(by_id)
+        engine, indexed = await self._index(by_id)
         query = query[: self._engine_config.retrieval.max_query_chars]
         if not query.strip() or (not self._embeds and not _query_tokens(query)):
             return heapq.nsmallest(limit, by_id.values(), key=lambda c: c.capability_id)
@@ -508,7 +508,7 @@ class LoomRetriever(CapabilityRetriever):
                     query=query,
                     scope=self._settings.scope,
                     top_k=top_k,
-                    filters=self._filter(by_id),
+                    filters=self._filter(by_id, indexed),
                     claims=self._settings.claims,
                     principal=self._settings.principal,
                     execution=self._settings.execution,
@@ -549,20 +549,23 @@ class LoomRetriever(CapabilityRetriever):
                 return
             await self._delete(engine, known)
 
-    def _filter(self, by_id: dict[str, Capability]) -> FilterExpression | None:
+    def _filter(self, by_id: dict[str, Capability], indexed: int) -> FilterExpression | None:
         """Restrict a query to the candidates, with the smallest filter that does.
 
         The engine checks every value of a filter against each document it
         scores, so the filter names as few values as it can: the candidates,
         the indexed capabilities that are not candidates, or the candidates'
         servers and those of their indexed capabilities that are not candidates.
+        `indexed` counts the candidates in the index: when it counts every
+        indexed capability, the query needs no filter.
         """
         ids = self._ids
         if not self._private:
             return In(field="_id", values=tuple(map(_document_id, by_id)))
-        excluded = self._texts.keys() - by_id.keys()
-        if not excluded:
+        if indexed == len(self._texts):
             return None
+        # Some indexed capabilities are not candidates, so `excluded` is never empty.
+        excluded = self._texts.keys() - by_id.keys()
         servers = {capability.server_id for capability in by_id.values()}
         others = [
             key
@@ -582,27 +585,33 @@ class LoomRetriever(CapabilityRetriever):
             return Not(clause=In(field="_id", values=tuple(ids[key] for key in excluded)))
         return In(field="_id", values=tuple(ids.get(key) or _document_id(key) for key in by_id))
 
-    async def _index(self, by_id: dict[str, Capability]) -> RetrievalEngine:
+    async def _index(self, by_id: dict[str, Capability]) -> tuple[RetrievalEngine, int]:
+        """Index the candidates that changed; return the engine and the indexed count."""
         async with self._lock:
             engine = await self._start()
             self._queries += 1
-            sources = self._sources
+            query, sources, texts, seen = self._queries, self._sources, self._texts, self._seen
             changed: list[tuple[str, Capability, str]] = []
             for key, capability in by_id.items():
                 if sources.get(key) is capability:
+                    seen[key] = query
                     continue
                 text = document_text(capability)
-                if self._texts.get(key) == text:
+                if texts.get(key) == text:
                     sources[key] = capability
+                    seen[key] = query
                 else:
                     changed.append((key, capability, text))
+            missing = 0
             if changed:
                 await self._ingest(engine, changed)
-            for key in by_id:
-                if key in self._texts:
-                    self._seen[key] = self._queries
+                for key, _, _ in changed:
+                    if key in texts:
+                        seen[key] = query
+                    else:
+                        missing += 1
             await self._evict(engine)
-            return engine
+            return engine, len(by_id) - missing
 
     async def _start(self) -> RetrievalEngine:
         if self._engine is not None:

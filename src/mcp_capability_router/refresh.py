@@ -60,8 +60,10 @@ class RefreshPolicy(FrozenModel):
     """Refresh when the server announces that its tools, resources, or prompts
     changed, through MCP list-changed notifications. The runtime connects at
     registration to listen, listens again after each reconnection, and refreshes
-    then, since announcements made in the meantime are lost. Announcements that
-    arrive in a burst while a refresh runs trigger one more refresh."""
+    then, since announcements made in the meantime are lost. A connection that
+    cannot announce changes, or fails permanently, is not subscribed to again;
+    transient failures retry with backoff. Announcements that arrive in a burst
+    while a refresh runs trigger one more refresh."""
 
     mode: RefreshMode = RefreshMode.INCREMENTAL
     """The refresh mode of automatic refreshes. `TARGETED` is not allowed, because

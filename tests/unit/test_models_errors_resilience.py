@@ -42,8 +42,8 @@ from mcp_capability_router import (
     capability_server_id,
     categorize_failure,
     is_retryable,
-    make_capability_id,
 )
+from mcp_capability_router._internal.ids import make_id
 from mcp_capability_router._internal.naming import (
     qualified_tool_name,
     split_qualified_tool_name,
@@ -66,12 +66,11 @@ def failed_result() -> RefreshResult:
 
 class TestModels:
     def test_capability_ids_combine_server_type_and_name(self) -> None:
-        assert make_capability_id("fs", CapabilityType.TOOL, "read") == "fs:tool:read"
+        assert make_id("fs", CapabilityType.TOOL, "read") == "fs:tool:read"
         assert (
-            make_capability_id("fs", CapabilityType.RESOURCE, "file:///a.txt")
-            == "fs:resource:file:///a.txt"
+            make_id("fs", CapabilityType.RESOURCE, "file:///a.txt") == "fs:resource:file:///a.txt"
         )
-        assert make_capability_id("fs", "prompt", "plan") == "fs:prompt:plan"  # type: ignore[arg-type]
+        assert make_id("fs", "prompt", "plan") == "fs:prompt:plan"  # type: ignore[arg-type]
 
     @pytest.mark.parametrize(
         ("capability_id", "server_id"),

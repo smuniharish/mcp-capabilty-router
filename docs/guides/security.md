@@ -49,21 +49,30 @@ await runtime.register(RegisterServerRequest(server_id="crm", adapter_factory=cr
 
 The router keeps credentials out of what it reports:
 
-- Validation errors name the invalid fields without repeating their values, and the
-  `repr` of `RegisterServerRequest` and `FastMCPConfig` leaves out `target` and
-  `client_options`.
+- Validation errors name the invalid fields without repeating their values.
+- The `repr` of `RegisterServerRequest` and `FastMCPConfig` leaves out `target` and
+  `client_options`; the `repr` of `GatewayConfig` leaves out `server_options` and
+  `code_mode_options`, which hold gateway authentication; the `repr` of requests and
+  of `OperationContext` leaves out tool and prompt arguments.
 - Transport errors, such as an HTTP 401 or a refused connection, lose the user
-  information and query strings of the URLs in their messages, and so do the
-  exception messages and stack traces that router spans record.
+  information, query strings, and fragments of the URLs in their messages. When a
+  chained cause would still show such a URL, the router error drops the chain.
+- Router spans record server targets and resource URIs without user information,
+  query strings, or fragments, and record tool arguments and results only with
+  `OpenTelemetryConfig(capture_tool_content=True)`.
 - Log messages and metrics carry identifiers such as server IDs, operation names,
   outcomes, and states, never targets, tool arguments, or results.
-- Router spans record tool arguments and results only with
-  `OpenTelemetryConfig(capture_tool_content=True)`.
 
-Server error messages, the chained causes of exceptions, and third-party logs can
-still contain sensitive data: use non-sensitive identifiers, and configure redaction
-and access controls in your logging and collector. See
-[Observability](observability.md) for details.
+What the router cannot redact:
+
+- Error messages of tools, resources, and prompts, and errors that a server returns,
+  reach the caller as the server wrote them.
+- Libraries log on their own: HTTP clients can log request URLs, query strings
+  included, and MCP servers launched over stdio write their own stderr. Keep secrets
+  out of URLs, raise the level of loggers such as `httpx2` to `WARNING`, and
+  configure redaction and access controls in your logging and collector.
+
+See [Observability](observability.md) for details.
 
 ## Restrict tools
 

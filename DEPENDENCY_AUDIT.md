@@ -2,7 +2,7 @@
 
 **Source:** PyPI JSON release metadata (`https://pypi.org/pypi/<package>/json`) and
 the official release notes of each package. Only stable, non-yanked releases are
-considered. The repository supports Python 3.12?3.14.
+considered. The repository supports Python 3.12–3.14.
 
 Every declared build, core, extra, and dependency-group requirement has the latest
 stable PyPI release as its lower bound, and the lock selects that release. The CI
@@ -33,7 +33,7 @@ stable PyPI release as its lower bound, and the lock selects that release. The C
 | Test group | [pytest-timeout](https://pypi.org/project/pytest-timeout/) | 2.4.0 | 2.4.0 | 2.4.0 | Current |
 | Test group | [skills-ref](https://pypi.org/project/skills-ref/) | 0.1.1 | 0.1.1 | 0.1.1 | Current |
 | Lint group | [ruff](https://pypi.org/project/ruff/) | 0.17.6 | 0.17.6 | 0.17.6 | Current |
-| Types group | [pyrefly](https://pypi.org/project/pyrefly/) | 1.5.1 | 1.5.1 | 1.5.1 | Current |
+| Types group | [pyrefly](https://pypi.org/project/pyrefly/) | 1.5.2 | 1.5.2 | 1.5.2 | Current |
 | Docs group | [griffe-pydantic](https://pypi.org/project/griffe-pydantic/) | 1.3.2 | 1.3.2 | 1.3.2 | Current |
 | Docs group | [mkdocstrings-python](https://pypi.org/project/mkdocstrings-python/) | 2.0.11 | 2.0.11 | 2.0.11 | Current |
 | Docs group | [zensical](https://pypi.org/project/zensical/) | 0.1.5 | 0.1.5 | 0.1.5 | Current |
@@ -42,15 +42,15 @@ stable PyPI release as its lower bound, and the lock selects that release. The C
 | Examples group | [langchain-openai](https://pypi.org/project/langchain-openai/) | 1.8.5 | 1.8.5 | 1.8.5 | Current |
 | Examples group | [langgraph](https://pypi.org/project/langgraph/) | 1.2.25 | 1.2.25 | 1.2.25 | Current |
 | Examples group | [langgraph-swarm](https://pypi.org/project/langgraph-swarm/) | 0.1.0 | 0.1.0 | 0.1.0 | Current |
-| Examples group | [openai](https://pypi.org/project/openai/) | 3.62.2 | 3.62.2 | 3.62.2 | Current |
+| Examples group | [openai](https://pypi.org/project/openai/) | 3.63.0 | 3.63.0 | 3.63.0 | Current |
 | Examples group | [opentelemetry-exporter-otlp-proto-grpc](https://pypi.org/project/opentelemetry-exporter-otlp-proto-grpc/) | 1.45.3 | 1.45.3 | 1.45.3 | Current |
 | Examples group | [prometheus-client](https://pypi.org/project/prometheus-client/) | 0.26.0 | 0.26.0 | 0.26.0 | Current |
 | Package group | [twine](https://pypi.org/project/twine/) | 7.0.0 | 7.0.0 | 7.0.0 | Current |
 | Audit group | [pip-audit](https://pypi.org/project/pip-audit/) | 2.10.1 | 2.10.1 | 2.10.1 | Current |
 | Models group | [sentence-transformers](https://pypi.org/project/sentence-transformers/) | 6.3.0 | 6.3.0 | 6.3.0 | Current |
-| Models group | [torch](https://pypi.org/project/torch/) | 2.15.0 | 2.15.0+cpu | 2.15.0 | Current? |
+| Models group | [torch](https://pypi.org/project/torch/) | 2.15.0 | 2.15.0+cpu | 2.15.0 | Current† |
 
-? The `models` group uses the official PyTorch CPU wheel index. `2.15.0+cpu` is
+† The `models` group uses the official PyTorch CPU wheel index. `2.15.0+cpu` is
 the CPU build of PyPI's `2.15.0` release. The security workflow removes the local
 `+cpu` suffix when submitting that locked version to pip-audit, which looks up
 advisories against PyPI.
@@ -72,7 +72,7 @@ installations. The core install and every extra pass `uv pip check`.
 - **refresh-engine 2.0.0 and RetrievalLoom 1.0.0:** the runtime passes their
   configuration objects through `RuntimeConfig` and `LoomRetrieverConfig`; the
   Redis, PostgreSQL, and Qdrant examples pass against live services.
-- **LangChain 1.5, Deep Agents 0.7.44, LangGraph 1.2.25, OpenAI 3.62.2:** the agent
+- **LangChain 1.5, Deep Agents 0.7.44, LangGraph 1.2.25, OpenAI 3.63.0:** the agent
   examples pass against an OpenAI-compatible endpoint.
 - **Zensical 0.1.5, mkdocstrings-python 2.0.11, griffe-pydantic 1.3.2:** the strict
   documentation build and link validation pass.

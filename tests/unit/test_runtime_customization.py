@@ -99,9 +99,7 @@ class TestStateStores:
             assert "erp" not in stores
 
     async def test_invalid_stores_are_rejected(self) -> None:
-        config = RuntimeConfig(
-            state_store_factory=lambda server_id: object()  # type: ignore[arg-type,return-value]
-        )
+        config = RuntimeConfig(state_store_factory=lambda server_id: object())
         async with MCPRuntime(config) as runtime:
             with pytest.raises(ConfigurationError, match="does not subclass"):
                 await runtime.register(

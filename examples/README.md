@@ -55,7 +55,7 @@ an example needs, such as `pip install "mcp-capability-router[langchain]"`.
 | Retrieval of tools, resources, templates, and prompts | 01, 02, 15, 25, 27, 28 |
 | Semantic and reranked retrieval, durable index | 08, 18 |
 | Lazy registration and isolated runtimes | 03 |
-| Registration at runtime, including from a tool result | 26, 28 |
+| Registration and unregistration at runtime, including from a tool result | 13, 26, 28 |
 | Refresh policies and change events | 04, 26, 28 |
 | Server change announcements (`on_server_change`) | 25, 26, 27 |
 | Resource templates | 25, 26 |
@@ -63,11 +63,12 @@ an example needs, such as `pip install "mcp-capability-router[langchain]"`.
 | Interceptors | 05, 27 |
 | Result caching, partitioned by caller | 17, 19, 27 |
 | Metrics and OpenTelemetry tracing | 06, 16, 27 |
-| SQLite, PostgreSQL, and Redis state | 07, 13, 17 |
+| Custom registries and state stores in SQLite, PostgreSQL, and Redis | 07, 13, 17 |
 | LangChain, LangGraph, DeepAgents, swarms | 09, 10, 11, 12, 23, 28 |
 | Any framework through plain tool descriptions | 22 |
 | MCP gateway and code mode | 20, 21, 23, 27 |
 | Official servers over stdio | 14, 24, 25 |
+| Isolation: runtimes per tenant, caches partitioned by caller, registration only from trusted configuration | 03, 27, 28 |
 
 ## Examples with external requirements
 

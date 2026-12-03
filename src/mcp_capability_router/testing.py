@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Any
 
 from mcp import types
 
+from ._internal.ids import make_id
 from .contracts import CapabilityRegistry, CapabilityRetriever, MCPAdapter
 from .interceptors import ResultCacheStore
 from .models import (
@@ -37,7 +38,6 @@ from .models import (
     Resource,
     ResourceTemplate,
     Tool,
-    make_capability_id,
 )
 
 if TYPE_CHECKING:
@@ -63,7 +63,7 @@ def sample_capabilities(server_id: str = "contract") -> list[Capability]:
     """Return a tool, a resource, a resource template, and a prompt of `server_id`."""
     return [
         Tool(
-            capability_id=make_capability_id(server_id, CapabilityType.TOOL, "search_tickets"),
+            capability_id=make_id(server_id, CapabilityType.TOOL, "search_tickets"),
             server_id=server_id,
             name="search_tickets",
             title="Search tickets",
@@ -77,7 +77,7 @@ def sample_capabilities(server_id: str = "contract") -> list[Capability]:
             metadata={"annotations": {"read_only_hint": True}},
         ),
         Resource(
-            capability_id=make_capability_id(server_id, CapabilityType.RESOURCE, "docs://handbook"),
+            capability_id=make_id(server_id, CapabilityType.RESOURCE, "docs://handbook"),
             server_id=server_id,
             name="handbook",
             description="The support handbook.",
@@ -85,7 +85,7 @@ def sample_capabilities(server_id: str = "contract") -> list[Capability]:
             mime_type="text/markdown",
         ),
         ResourceTemplate(
-            capability_id=make_capability_id(
+            capability_id=make_id(
                 server_id, CapabilityType.RESOURCE_TEMPLATE, "tickets://{ticket_id}"
             ),
             server_id=server_id,
@@ -95,7 +95,7 @@ def sample_capabilities(server_id: str = "contract") -> list[Capability]:
             mime_type="application/json",
         ),
         Prompt(
-            capability_id=make_capability_id(server_id, CapabilityType.PROMPT, "triage"),
+            capability_id=make_id(server_id, CapabilityType.PROMPT, "triage"),
             server_id=server_id,
             name="triage",
             description="Triage a ticket.",

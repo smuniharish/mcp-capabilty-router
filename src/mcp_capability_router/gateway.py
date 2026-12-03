@@ -22,7 +22,7 @@ from fastmcp.server.transforms.search.base import BaseSearchTransform
 from fastmcp.tools.base import Tool as MCPTool
 from fastmcp.tools.base import ToolResult
 from mcp import types
-from pydantic import PrivateAttr, model_validator
+from pydantic import Field, PrivateAttr, model_validator
 
 from ._internal.model import FrozenModel, NonEmptyText, PositiveInt
 from ._internal.naming import qualified_tool_name
@@ -48,8 +48,9 @@ type GatewayMode = Literal["search", "catalog", "code"]
   retriever, and a `call_tool` tool that calls a found tool.
 - `"catalog"`: every tool of every registered server.
 - `"code"`: experimental code mode: `search` and `get_schema` tools to find tools,
-  and an `execute` tool that runs Python which calls them in a sandbox; needs the
-  `codemode` extra.
+  and an `execute` tool that runs Python which calls them in FastMCP's sandbox
+  provider, by default an in-process interpreter rather than an OS-level boundary;
+  needs the `codemode` extra.
 """
 
 _META_KEY = "mcp_capability_router"
@@ -470,15 +471,16 @@ class GatewayConfig(FrozenModel):
     `always_visible`, `search_tool_name`, `call_tool_name`, or
     `search_result_serializer`."""
 
-    code_mode_options: Mapping[str, Any] = {}
+    code_mode_options: Mapping[str, Any] = Field(default={}, repr=False)
     """Code mode: options of FastMCP's `CodeMode`, such as `sandbox_provider`,
     `execute_tool_name`, `execute_description`, `max_tool_calls`, or
-    `wall_clock_timeout_secs`."""
+    `wall_clock_timeout_secs`. Left out of the `repr`, since a sandbox provider may
+    hold credentials."""
 
-    server_options: Mapping[str, Any] = {}
+    server_options: Mapping[str, Any] = Field(default={}, repr=False)
     """Options of `fastmcp.FastMCP`, such as `instructions`, `auth`, `middleware`,
     `lifespan`, extra `providers`, or extra `transforms`, which run after the
-    gateway's own."""
+    gateway's own. Left out of the `repr`, since `auth` holds credentials."""
 
     @model_validator(mode="after")
     def _options_fit(self) -> Self:

@@ -283,8 +283,10 @@ class AnnouncingAdapter(FakeAdapter):
         super().__init__(tools=tools)
         self.announcements: asyncio.Queue[CapabilityType | Exception] = asyncio.Queue()
         self.listening = asyncio.Event()
+        self.subscriptions = 0
 
     async def changes(self) -> AsyncGenerator[CapabilityType, None]:
+        self.subscriptions += 1
         self.listening.set()
         while True:
             item = await self.announcements.get()
@@ -381,7 +383,7 @@ class TestServerChanges:
             assert first.closes == 1
         assert "Listening to the changes of server 's' failed" in caplog.text
 
-    async def test_other_failures_retry_on_the_same_adapter_with_backoff(
+    async def test_transient_failures_retry_on_the_same_adapter_with_backoff(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         delays: list[float] = []
@@ -402,23 +404,132 @@ class TestServerChanges:
             adapter = await connections.listening(1)
             monkeypatch.setattr(runtime_module.asyncio, "sleep", recorded)
             for _ in range(3):
-                adapter.announcements.put_nowait(RuntimeError("bad announcement"))
+                adapter.announcements.put_nowait(TimeoutError("announcements timed out"))
             adapter.announcements.put_nowait(CapabilityType.TOOL)
-            adapter.announcements.put_nowait(RuntimeError("bad announcement"))
+            adapter.announcements.put_nowait(TimeoutError("announcements timed out"))
             await completions.wait_for(1)
             async with asyncio.timeout(5):
                 await retried.wait()
             assert delays == [1.0, 2.0, 3.0, 1.0]
             assert len(connections.adapters) == 1
 
+    async def test_permanent_failures_stop_listening_until_a_reconnection(self) -> None:
+        connections = Connections()
+        completions = Completions()
+        logged = Logged("cannot be watched until it reconnects")
+        async with logged, MCPRuntime() as runtime:
+            await runtime.register(watching(connections, completions))
+            first = await connections.listening(1)
+            first.announcements.put_nowait(RuntimeError("bad announcement"))
+            await logged.wait()
+            for _ in range(50):
+                await asyncio.sleep(0)
+            assert first.subscriptions == 1
+            await runtime.reconnect(ServerRequest(server_id="s"))
+            second = await connections.listening(2)
+            second.announcements.put_nowait(CapabilityType.TOOL)
+            await completions.wait_for(2)
+            assert (first.subscriptions, second.subscriptions, first.closes) == (1, 1, 1)
+
+    @pytest.mark.parametrize("then", ["connect", "unregister"])
+    async def test_permanent_connection_failures_wait_for_a_connection(self, then: str) -> None:
+        attempts: list[FakeAdapter] = []
+        connected = AnnouncingAdapter([mcp_tool("first")])
+
+        def factory() -> FakeAdapter:
+            if not attempts:
+                failing = FakeAdapter()
+                failing.failures["connect"] = [RuntimeError("bad config")]
+                attempts.append(failing)
+                return failing
+            return connected
+
+        completions = Completions()
+        logged = Logged("listening again once it connects")
+        async with logged, MCPRuntime() as runtime:
+            await runtime.register(
+                RegisterServerRequest(
+                    server_id="s",
+                    adapter_factory=factory,
+                    refresh=RefreshPolicy(
+                        on_register=False, on_server_change=True, event_handlers=(completions,)
+                    ),
+                )
+            )
+            await logged.wait()
+            assert attempts[0].closes == 1
+            if then == "unregister":
+                await runtime.unregister(ServerRequest(server_id="s"))
+                assert _listener_tasks() == []
+                return
+            await runtime.connect(ServerRequest(server_id="s"))
+            async with asyncio.timeout(5):
+                await connected.listening.wait()
+            connected.announcements.put_nowait(CapabilityType.TOOL)
+            await completions.wait_for(1)
+            assert len(attempts) == 1
+
+    async def test_closing_a_server_ends_a_listener_waiting_for_a_connection(self) -> None:
+        def factory() -> FakeAdapter:
+            failing = FakeAdapter()
+            failing.failures["connect"] = [RuntimeError("bad config")]
+            return failing
+
+        handle = ServerHandle("s", factory)
+        logged = Logged("listening again once it connects")
+        async with logged, MCPRuntime() as runtime:
+            listener = asyncio.create_task(runtime._listen(handle, asyncio.Queue()))
+            await logged.wait()
+            await handle.close()
+            async with asyncio.timeout(5):
+                assert await listener is None
+
+    async def test_ended_announcements_are_not_subscribed_again(self) -> None:
+        subscribed: list[FakeAdapter] = []
+        listening = asyncio.Event()
+
+        class Ending(FakeAdapter):
+            async def changes(self) -> AsyncGenerator[CapabilityType, None]:
+                subscribed.append(self)
+                listening.set()
+                yield CapabilityType.TOOL
+
+        completions = Completions()
+        async with MCPRuntime() as runtime:
+            await runtime.register(
+                RegisterServerRequest(
+                    server_id="s",
+                    adapter_factory=lambda: Ending(tools=[mcp_tool("first")]),
+                    refresh=RefreshPolicy(
+                        on_register=False, on_server_change=True, event_handlers=(completions,)
+                    ),
+                )
+            )
+            await completions.wait_for(1)
+            for _ in range(100):
+                await asyncio.sleep(0)
+            assert len(subscribed) == 1
+            await runtime.reconnect(ServerRequest(server_id="s"))
+            # The catch-up refresh after the reconnection, and one subscription each.
+            await completions.wait_for(2)
+            assert len(subscribed) == 2
+
     async def test_adapters_without_announcements_wait_for_their_successor(self) -> None:
         completions = Completions()
         adapters: list[FakeAdapter] = []
-        created = asyncio.Event()
+        subscribed = asyncio.Event()
+
+        class Silent(FakeAdapter):
+            subscriptions = 0
+
+            async def changes(self) -> AsyncGenerator[CapabilityType, None]:
+                type(self).subscriptions += 1
+                subscribed.set()
+                async for change in super().changes():
+                    yield change
 
         def factory() -> FakeAdapter:
-            adapters.append(FakeAdapter(tools=[mcp_tool("first")]))
-            created.set()
+            adapters.append(Silent(tools=[mcp_tool("first")]))
             return adapters[-1]
 
         async with MCPRuntime() as runtime:
@@ -432,13 +543,80 @@ class TestServerChanges:
                 )
             )
             async with asyncio.timeout(5):
-                await created.wait()
+                await subscribed.wait()
+            for _ in range(100):
+                await asyncio.sleep(0)
+            assert Silent.subscriptions == 1
             await runtime.reconnect(ServerRequest(server_id="s"))
             await completions.wait_for(1)
             assert adapters[0].closes == 1
+            assert Silent.subscriptions == 2
+
+    async def test_repeated_reconnections_keep_one_listener(self) -> None:
+        connections = Connections()
+        completions = Completions()
+        async with MCPRuntime() as runtime:
+            await runtime.register(watching(connections, completions))
+            await connections.listening(1)
+            for count in range(2, 6):
+                await runtime.reconnect(ServerRequest(server_id="s"))
+                await connections.listening(count)
+                assert len(_listener_tasks()) == 3
+            assert [adapter.subscriptions for adapter in connections.adapters] == [1] * 5
+            assert [adapter.closes for adapter in connections.adapters] == [1, 1, 1, 1, 0]
+        assert _listener_tasks() == []
+        assert connections.adapters[-1].closes == 1
+
+    async def test_closing_the_runtime_stops_a_waiting_listener(self) -> None:
+        connections = Connections()
+        runtime = MCPRuntime()
+        await runtime.register(watching(connections, Completions()))
+        await connections.listening(1)
+        assert {task.get_name() for task in _listener_tasks()} == {
+            "mcp-capability-router:s:server-changes",
+            "mcp-capability-router:s:relay",
+            "mcp-capability-router:s:relay-retired",
+        }
+        await runtime.close()
+        assert _listener_tasks() == []
+        assert connections.adapters[0].closes == 1
 
     async def test_listening_ends_when_the_server_closes(self) -> None:
         handle = ServerHandle("s", lambda: FakeAdapter())
         await handle.close()
         async with MCPRuntime() as runtime:
             await asyncio.wait_for(runtime._listen(handle, asyncio.Queue()), 5)
+
+
+def _listener_tasks() -> list[asyncio.Task[object]]:
+    names = ("server-changes", "relay", "relay-retired")
+    return [
+        task
+        for task in asyncio.all_tasks()
+        if not task.done() and task.get_name().rsplit(":", 1)[-1] in names
+    ]
+
+
+class Logged(logging.Handler):
+    """Sets an event once the router logs a message that contains `text`."""
+
+    def __init__(self, text: str) -> None:
+        super().__init__(logging.WARNING)
+        self._text = text
+        self._seen = asyncio.Event()
+        self._logger = logging.getLogger("mcp_capability_router")
+
+    def emit(self, record: logging.LogRecord) -> None:
+        if self._text in record.getMessage():
+            self._seen.set()
+
+    async def wait(self) -> None:
+        async with asyncio.timeout(5):
+            await self._seen.wait()
+
+    async def __aenter__(self) -> Logged:
+        self._logger.addHandler(self)
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        self._logger.removeHandler(self)

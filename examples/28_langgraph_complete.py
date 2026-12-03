@@ -8,7 +8,10 @@ A graph routes each request to the best tool, resource, or prompt and then:
 - registers a server at runtime when nothing matches: a directory MCP tool names
   the server, and the application registers it only if the name is on its
   allow-list, because registration details are trusted configuration;
-- reports router errors, such as a missing prompt argument, instead of failing.
+- reports every router error, such as a missing prompt argument, a failed
+  registration, or a directory answer that names no allowed server, as the
+  result of the request instead of failing; each request starts from a fresh
+  state.
 
 After the workflow runs, a tool is added to a server and an explicit refresh
 makes it routable. No model is involved, so every decision is deterministic.
@@ -68,11 +71,19 @@ class Task:
     error: str = ""
 
 
+def failed(error: MCPCapabilityRouterError) -> dict[str, Any]:
+    """Turn a router error into the state update that reports it."""
+    return {"error": f"{type(error).__name__}: {error}"}
+
+
 def build_workflow(runtime: MCPRuntime) -> CompiledStateGraph[Task]:
     async def route(state: Task) -> dict[str, Any]:
-        matches = await runtime.retrieve(
-            RetrieveRequest(query=state.request, type=state.kind, limit=1)
-        )
+        try:
+            matches = await runtime.retrieve(
+                RetrieveRequest(query=state.request, type=state.kind, limit=1)
+            )
+        except MCPCapabilityRouterError as error:
+            return failed(error)
         return {"capability_id": matches[0].capability_id if matches else ""}
 
     def next_step(state: Task) -> str:
@@ -81,25 +92,40 @@ def build_workflow(runtime: MCPRuntime) -> CompiledStateGraph[Task]:
         return str(state.kind)
 
     async def discover(state: Task) -> dict[str, Any]:
-        result = await runtime.execute(
-            ExecuteRequest(
-                capability_id="directory:tool:find_server", arguments={"topic": state.request}
+        try:
+            result = await runtime.execute(
+                ExecuteRequest(
+                    capability_id="directory:tool:find_server", arguments={"topic": state.request}
+                )
             )
-        )
-        server_id = result.data["server_id"]
+        except MCPCapabilityRouterError as error:
+            return {"discovered": True, **failed(error)}
+        # The directory's answer only selects among trusted configurations.
+        server_id = result.data.get("server_id") if isinstance(result.data, dict) else None
+        if not isinstance(server_id, str):
+            return {"discovered": True, "error": "the directory named no server"}
         create = TRUSTED_SERVERS.get(server_id)
-        if create is None or server_id in runtime.servers:
-            return {"discovered": True, "error": f"cannot register server {server_id!r}"}
-        await runtime.register(
-            RegisterServerRequest(
-                server_id=server_id, target=create(), refresh=RefreshPolicy(on_register=True)
+        if create is None:
+            return {"discovered": True, "error": f"server {server_id!r} is not allowed"}
+        if server_id in runtime.servers:
+            return {"discovered": True, "error": f"server {server_id!r} offers no match"}
+        try:
+            await runtime.register(
+                RegisterServerRequest(
+                    server_id=server_id, target=create(), refresh=RefreshPolicy(on_register=True)
+                )
             )
-        )
+        except MCPCapabilityRouterError as error:
+            return {"discovered": True, **failed(error)}
         print(f"  registered {server_id!r}, named by the directory")
         return {"discovered": True}
 
     async def call_tool(state: Task) -> dict[str, Any]:
-        tool = to_langchain_tool(await runtime.tool(ToolRequest(capability_id=state.capability_id)))
+        try:
+            routed = await runtime.tool(ToolRequest(capability_id=state.capability_id))
+        except MCPCapabilityRouterError as error:
+            return failed(error)
+        tool = to_langchain_tool(routed)
         call = AIMessage(
             content="", tool_calls=[{"name": tool.name, "args": state.arguments, "id": "call-1"}]
         )
@@ -110,10 +136,13 @@ def build_workflow(runtime: MCPRuntime) -> CompiledStateGraph[Task]:
         return {"answer": message.text}
 
     async def read_resource(state: Task) -> dict[str, Any]:
-        [contents] = await runtime.read_resource(
-            CapabilityRequest(capability_id=state.capability_id)
-        )
-        return {"answer": contents.text}
+        try:
+            contents = await runtime.read_resource(
+                CapabilityRequest(capability_id=state.capability_id)
+            )
+        except MCPCapabilityRouterError as error:
+            return failed(error)
+        return {"answer": "\n".join(getattr(item, "text", "<binary>") for item in contents)}
 
     async def get_prompt(state: Task) -> dict[str, Any]:
         try:
@@ -121,7 +150,7 @@ def build_workflow(runtime: MCPRuntime) -> CompiledStateGraph[Task]:
                 PromptRequest(capability_id=state.capability_id, arguments=state.arguments)
             )
         except MCPCapabilityRouterError as error:
-            return {"error": f"{type(error).__name__}: {error}"}
+            return failed(error)
         return {"answer": rendered.messages[0].content.text}
 
     def report(state: Task) -> dict[str, Any]:

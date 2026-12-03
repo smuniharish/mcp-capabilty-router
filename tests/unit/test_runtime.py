@@ -280,6 +280,59 @@ class TestRefresh:
         assert "refresh of server 'crm' failed" in str(error)
         assert isinstance(error.__cause__, ValueError)
 
+    async def test_failed_discovery_keeps_the_known_capabilities(self, runtime: MCPRuntime) -> None:
+        factory = Factory()
+        await register(runtime, "crm", factory)
+        await runtime.refresh()
+        known = sorted(capability_ids(await runtime.registry.list()))
+        factory.adapters[0].failures["list_tools"] = [ValueError("listing failed")]
+        with pytest.raises(ExceptionGroup):
+            await runtime.refresh()
+        assert sorted(capability_ids(await runtime.registry.list())) == known
+        found = await runtime.retrieve(retrieve("search records", server_id="crm"))
+        assert "crm:tool:search" in capability_ids(found)
+
+    async def test_concurrent_refreshes_converge_on_the_catalog(self, runtime: MCPRuntime) -> None:
+        factory = Factory()
+        await register(runtime, "crm", factory)
+        await runtime.refresh()
+        adapter = factory.adapters[0]
+        adapter.tools = [tool for tool in adapter.tools if tool.name != "delete"]
+        adapter.tools.append(mcp_tool("merge", "Merge two records"))
+        results = await asyncio.gather(*(runtime.refresh() for _ in range(5)))
+        assert all(result["crm"].status is RefreshStatus.SUCCESS for result in results)
+        ids = capability_ids(await runtime.registry.list())
+        assert len(ids) == len(set(ids))
+        assert "crm:tool:delete" not in ids
+        assert "crm:tool:merge" in ids
+        found = await runtime.retrieve(retrieve("delete a record", limit=10))
+        assert "crm:tool:delete" not in capability_ids(found)
+
+    async def test_cancelled_refresh_leaves_the_catalog_intact(self, runtime: MCPRuntime) -> None:
+        factory = Factory()
+        await register(runtime, "crm", factory)
+        await runtime.refresh()
+        known = sorted(capability_ids(await runtime.registry.list()))
+        adapter = factory.adapters[0]
+        adapter.tools.append(mcp_tool("merge", "Merge two records"))
+        listing, original = asyncio.Event(), adapter.list_tools
+
+        async def stalled() -> list[types.Tool]:
+            listing.set()
+            await asyncio.Event().wait()
+            return await original()
+
+        adapter.list_tools = stalled  # type: ignore[method-assign]
+        refreshing = asyncio.create_task(runtime.refresh())
+        await listing.wait()
+        refreshing.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await refreshing
+        assert sorted(capability_ids(await runtime.registry.list())) == known
+        adapter.list_tools = original  # type: ignore[method-assign]
+        await runtime.refresh()
+        assert "crm:tool:merge" in capability_ids(await runtime.registry.list())
+
     async def test_refresh_all_servers(self, runtime: MCPRuntime) -> None:
         await register(runtime, "a")
         await register(runtime, "b")

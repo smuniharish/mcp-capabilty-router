@@ -366,6 +366,61 @@ class TestServerChanges:
         with pytest.raises(RuntimeError, match="unrecognized"):
             await drain()
 
+    async def test_the_runtime_refreshes_when_the_server_announces_a_change(self) -> None:
+        server = demo_server()
+        watching = RefreshPolicy(on_register=True, on_server_change=True)
+        async with MCPRuntime() as runtime:
+            await runtime.register(
+                RegisterServerRequest(server_id="demo", target=server, refresh=watching)
+            )
+
+            @server.tool
+            def added() -> str:
+                """A tool added after registration."""
+                return "added"
+
+            # Announcements sent before the subscription starts are not delivered.
+            async with asyncio.timeout(10):
+                while await runtime.registry.get("demo:tool:added") is None:
+                    await server.notify_tools_changed()
+                    await asyncio.sleep(0.05)
+
+    async def test_the_runtime_subscribes_once_to_a_server_without_announcements(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        subscriptions: list[FastMCPAdapter] = []
+        subscribed = [asyncio.Event(), asyncio.Event()]
+        subscribe = FastMCPAdapter.changes
+
+        def changes(self: FastMCPAdapter) -> AsyncGenerator[CapabilityType, None]:
+            subscriptions.append(self)
+            subscribed[min(len(subscriptions), 2) - 1].set()
+            return subscribe(self)
+
+        monkeypatch.setattr(FastMCPAdapter, "changes", changes)
+        monkeypatch.setattr(Client, "server_capabilities", types.ServerCapabilities())
+        watching = RefreshPolicy(on_register=False, on_server_change=True)
+        async with MCPRuntime() as runtime:
+            await runtime.register(
+                RegisterServerRequest(server_id="demo", target=demo_server(), refresh=watching)
+            )
+            async with asyncio.timeout(5):
+                await subscribed[0].wait()
+            for _ in range(200):
+                await asyncio.sleep(0)
+            assert len(subscriptions) == 1
+            await runtime.reconnect(ServerRequest(server_id="demo"))
+            async with asyncio.timeout(5):
+                await subscribed[1].wait()
+            for _ in range(200):
+                await asyncio.sleep(0)
+            assert len(subscriptions) == 2
+        assert not any(
+            task.get_name().startswith("mcp-capability-router:demo:")
+            for task in asyncio.all_tasks()
+            if not task.done()
+        )
+
 
 class TestRuntimeWithFastMCP:
     async def test_full_routing_flow(self) -> None:

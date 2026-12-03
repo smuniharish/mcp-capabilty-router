@@ -14,9 +14,9 @@ from ..models import (
     Resource,
     ResourceTemplate,
     Tool,
-    make_capability_id,
 )
 from .concurrency import gather_or_cancel
+from .ids import make_id
 
 if TYPE_CHECKING:
     from mcp import types
@@ -81,7 +81,7 @@ def _tool(server_id: str, tool: types.Tool) -> Tool:
         tool.annotations.model_dump(exclude_none=True, mode="json") if tool.annotations else {}
     )
     return Tool(
-        capability_id=make_capability_id(server_id, CapabilityType.TOOL, tool.name),
+        capability_id=make_id(server_id, CapabilityType.TOOL, tool.name),
         server_id=server_id,
         name=tool.name,
         title=tool.title or annotations.get("title"),
@@ -102,7 +102,7 @@ def _resource(server_id: str, resource: types.Resource) -> Resource:
         else {}
     )
     return Resource(
-        capability_id=make_capability_id(server_id, CapabilityType.RESOURCE, resource.uri),
+        capability_id=make_id(server_id, CapabilityType.RESOURCE, resource.uri),
         server_id=server_id,
         name=resource.name,
         title=resource.title,
@@ -123,9 +123,7 @@ def _template(server_id: str, template: types.ResourceTemplate) -> ResourceTempl
         else {}
     )
     return ResourceTemplate(
-        capability_id=make_capability_id(
-            server_id, CapabilityType.RESOURCE_TEMPLATE, template.uri_template
-        ),
+        capability_id=make_id(server_id, CapabilityType.RESOURCE_TEMPLATE, template.uri_template),
         server_id=server_id,
         name=template.name,
         title=template.title,
@@ -141,7 +139,7 @@ def _template(server_id: str, template: types.ResourceTemplate) -> ResourceTempl
 def _prompt(server_id: str, prompt: types.Prompt) -> Prompt:
     meta = dict(prompt.meta or {})
     return Prompt(
-        capability_id=make_capability_id(server_id, CapabilityType.PROMPT, prompt.name),
+        capability_id=make_id(server_id, CapabilityType.PROMPT, prompt.name),
         server_id=server_id,
         name=prompt.name,
         title=prompt.title,

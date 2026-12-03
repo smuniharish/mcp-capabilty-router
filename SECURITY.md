@@ -6,8 +6,8 @@ Security fixes are released for the latest minor version.
 
 | Version | Supported |
 | --- | --- |
-| 0.2.x | Yes |
-| 0.1.x | No; upgrade to 0.2 |
+| 3.x | Yes |
+| < 3.0 | No |
 
 ## Reporting a vulnerability
 
@@ -35,12 +35,16 @@ tools models may call. In production:
   injection;
 - pass credentials through targets or adapter factories, with the least privilege each
   server needs, and never through tool arguments or prompts;
-- isolate tenants in separate runtimes;
+- isolate tenants in separate runtimes, and serve an MCP gateway only behind
+  authentication;
 - restrict or require approval for tools that change data, with interceptors or
   LangChain's human-in-the-loop middleware;
 - bound every server operation with `operation_timeout`, `max_concurrency`, and rate
   limits;
-- scope local servers launched over stdio to the files and systems they need.
+- scope local servers launched over stdio to the files and systems they need;
+- keep secrets out of URLs, and configure redaction in your logging: the router keeps
+  credentials out of its own reprs, errors, logs, and spans, but server error messages
+  and the logs of other libraries are outside its control.
 
 The [isolation and security guide](https://mcp-capabilty-router.readthedocs.io/en/latest/guides/security/)
 explains each measure.

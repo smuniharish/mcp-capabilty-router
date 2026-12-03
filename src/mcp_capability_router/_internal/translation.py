@@ -55,15 +55,17 @@ def _codes() -> tuple[frozenset[int], frozenset[int], int, int]:
 
 
 _URL = re.compile(
-    r"(?P<scheme>[a-zA-Z][\w+.-]*://)(?:[^/\s'\"@]*@)?(?P<rest>[^\s'\"?#]*)(?:\?[^\s'\"#]*)?"
+    r"(?P<scheme>[a-zA-Z][\w+.-]*://)(?:[^/\s'\"@]*@)?(?P<rest>[^\s'\"?#]*)"
+    r"(?:\?[^\s'\"#]*)?(?:#[^\s'\"]*)?"
 )
 
 
 def redact_urls(message: str) -> str:
-    """Remove the user information and query strings of the URLs in `message`.
+    """Remove the user information, query strings, and fragments of the URLs in `message`.
 
     Transport errors name the URL they failed on, and server URLs often carry
-    credentials as `user:password@` or as query parameters such as `api_key`.
+    credentials as `user:password@`, as query parameters such as `api_key`, or
+    as fragments such as `#access_token=`.
     """
     return _URL.sub(r"\g<scheme>\g<rest>", message)
 
@@ -159,12 +161,21 @@ def translate_error(error: Exception) -> Exception:
     """Return the router error that best describes a FastMCP or transport error.
 
     The cause chain of `error` is searched for the first recognized exception;
-    unrecognized errors are returned unchanged.
+    unrecognized errors are returned unchanged. A new error is chained to
+    `error`, unless a message in the chain names a URL with credentials, which
+    the new error's message leaves out; the chain is then dropped, so that
+    tracebacks and logs do not repeat them.
     """
-    for cause in _causes(error):
-        translated = _translate_one(cause)
-        if translated is not None:
-            return translated
+    chain = list(_causes(error))
+    for cause in chain:
+        replacement = _translate_one(cause)
+        if replacement is None:
+            continue
+        if all(replacement is not item for item in chain):
+            disclosing = any(redact_urls(str(item)) != str(item) for item in chain)
+            replacement.__cause__ = None if disclosing else error
+            replacement.__suppress_context__ = True
+        return replacement
     return error
 
 
@@ -176,4 +187,4 @@ async def translated[T](awaitable: Awaitable[T]) -> T:
         replacement = translate_error(error)
         if replacement is error:
             raise
-        raise replacement from error
+        raise replacement  # noqa: B904 - `translate_error` chains it
