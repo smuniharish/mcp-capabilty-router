@@ -237,6 +237,8 @@ class MCPRuntime:
         self._stores: dict[int, str] = {}
         self._servers: dict[str, _Server] = {}
         self._closed = False
+        # The handles that `close` shut down, which a cancelled close leaves closing.
+        self._shut_down: list[ServerHandle] = []
 
     async def __aenter__(self) -> Self:
         """Return the runtime."""
@@ -782,18 +784,21 @@ class MCPRuntime:
         registrations in progress are awaited; the registrations are undone.
         Capabilities stay in external registries. Bound the wait with
         `async with asyncio.timeout(10): await runtime.close()`: when the
-        timeout cancels `close`, the adapters still in use close immediately,
-        and the registry, the retriever, and the circuit breakers are still
-        released. Calling `close` again has no effect.
+        timeout cancels `close`, the adapters still in use start closing
+        immediately, without being waited for, and the registry, the retriever,
+        and the circuit breakers are still released. Calling `close` again waits
+        for the adapters still closing; no adapter is closed twice.
 
         Raises:
             ExceptionGroup: If closing some servers, the registry, or the retriever
                 failed; every other resource is still closed.
         """
         if self._closed:
+            await self._settle(self._shut_down)
             return
         self._closed = True
         servers = list(self._servers.items())
+        self._shut_down = [server.handle for _, server in servers]
         for _, server in servers:
             server.active = False
         errors: list[BaseException] = []
@@ -813,6 +818,15 @@ class MCPRuntime:
             finally:
                 await self._pipeline.aclose()
         if errors:
+            msg = "errors while closing the runtime"
+            raise BaseExceptionGroup(msg, errors)
+
+    @staticmethod
+    async def _settle(handles: list[ServerHandle]) -> None:
+        outcomes = await asyncio.gather(
+            *(handle.close() for handle in handles), return_exceptions=True
+        )
+        if errors := [outcome for outcome in outcomes if isinstance(outcome, BaseException)]:
             msg = "errors while closing the runtime"
             raise BaseExceptionGroup(msg, errors)
 

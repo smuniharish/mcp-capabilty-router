@@ -24,7 +24,7 @@ stable PyPI release as its lower bound, and the lock selects that release. The C
 | Core | [tenacity](https://pypi.org/project/tenacity/) | 9.2.1 | 9.2.1 | 9.2.1 | Current |
 | Langchain extra | [langchain](https://pypi.org/project/langchain/) | 1.5.2 | 1.5.2 | 1.5.2 | Current |
 | Langchain extra | [langchain-core](https://pypi.org/project/langchain-core/) | 1.8.5 | 1.8.5 | 1.8.5 | Current |
-| Otel extra | [opentelemetry-sdk](https://pypi.org/project/opentelemetry-sdk/) | 1.45.3 | 1.45.3 | 1.45.3 | Current |
+| Otel extra, Test group | [opentelemetry-sdk](https://pypi.org/project/opentelemetry-sdk/) | 1.45.3 | 1.45.3 | 1.45.3 | Current |
 | Test group | [coverage](https://pypi.org/project/coverage/) | 7.18.0 | 7.18.0 | 7.18.0 | Current |
 | Test group | [hypothesis](https://pypi.org/project/hypothesis/) | 6.170.27 | 6.170.27 | 6.170.27 | Current |
 | Test group | [pytest](https://pypi.org/project/pytest/) | 9.2.0 | 9.2.0 | 9.2.0 | Current |

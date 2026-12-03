@@ -506,6 +506,9 @@ class TestEmbeddings:
             "s:tool:read_file"
         ]
         assert len(embedder.documents) == embedded
+        others = [c for c in catalog() if c.capability_id != "s:tool:send_email"]
+        ranked = await second.retrieve("send email", others, limit=len(others))
+        assert set(capability_ids(ranked)) <= set(capability_ids(others))
         await second.close()
 
 

@@ -101,6 +101,7 @@ class FastMCPAdapter(MCPAdapter):
             options["message_handler"] = self._relay
             self._client = Client(cast("Any", target), **options)
         self._connected = False
+        self._closing: asyncio.Task[None] | None = None
 
     @property
     def client(self) -> Client[Any]:
@@ -115,11 +116,28 @@ class FastMCPAdapter(MCPAdapter):
         self._connected = True
 
     async def close(self) -> None:
-        """Close the client session; do nothing if it is not open."""
-        if not self._connected:
-            return
-        self._connected = False
-        await self._client.__aexit__(None, None, None)
+        """Close the client session; do nothing if it is not open.
+
+        The session closes in a task that concurrent and later calls share, so a
+        cancelled caller does not interrupt it. The adapter is disconnected only
+        once the client's exit returns; if the exit fails, every call raises its
+        error, and if the task is cancelled from outside, the next call exits again.
+        """
+        closing = self._closing
+        if closing is None or closing.cancelled():
+            if not self._connected:
+                return
+            closing = asyncio.get_running_loop().create_task(
+                self._client.__aexit__(None, None, None)
+            )
+            closing.add_done_callback(self._exited)
+            self._closing = closing
+        await asyncio.shield(closing)
+
+    def _exited(self, closing: asyncio.Task[None]) -> None:
+        if not closing.cancelled() and closing.exception() is None:
+            self._connected = False
+            self._closing = None
 
     async def list_tools(self) -> list[types.Tool]:
         """Return the tools of the server, or none if it does not offer tools."""

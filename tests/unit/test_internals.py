@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import random
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
@@ -366,6 +367,7 @@ class TestServerHandle:
         with pytest.raises(TimeoutError):
             async with asyncio.timeout(0.01):
                 await handle.close()
+        await handle.close()
         assert adapter.closes == 1
         running.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -507,26 +509,140 @@ class TestServerHandle:
             await connecting
         assert (adapters[0].connects, adapters[0].closes) == (0, 1)
 
-    async def test_a_cancelled_close_of_an_adapter_is_not_closed_again(self) -> None:
-        closing = asyncio.Event()
-
-        class Stuck(FakeAdapter):
-            async def close(self) -> None:
-                await super().close()
-                closing.set()
-                await asyncio.Event().wait()
-
-        adapter = Stuck()
+    async def test_a_cancelled_close_neither_completes_nor_repeats_the_adapter_close(
+        self,
+    ) -> None:
+        adapter = _GatedClose()
         handle = ServerHandle("s", lambda: adapter)
         await handle.connect()
-        task = asyncio.create_task(handle.close())
-        await closing.wait()
-        task.cancel()
+        first = asyncio.create_task(handle.close())
+        await adapter.started.wait()
+        first.cancel()
         with pytest.raises(asyncio.CancelledError):
-            await task
-        await handle.close()
-        assert adapter.closes == 1
+            await first
+        assert adapter.cleaned == 0
+        assert len(handle._retired) == 1
+        second = asyncio.create_task(handle.close())
+        adapter.release.set()
+        await second
+        assert (adapter.attempts, adapter.cleaned) == (1, 1)
         assert handle._retired == set()
+        await handle.close()
+        assert (adapter.attempts, adapter.cleaned) == (1, 1)
+
+    async def test_concurrent_closes_share_one_adapter_close(self) -> None:
+        adapter = _GatedClose()
+        handle = ServerHandle("s", lambda: adapter)
+        await handle.connect()
+        closes = [asyncio.create_task(handle.close()) for _ in range(3)]
+        await adapter.started.wait()
+        adapter.release.set()
+        await asyncio.gather(*closes)
+        assert (adapter.attempts, adapter.cleaned) == (1, 1)
+
+    async def test_a_cancelled_waiter_does_not_stop_the_shared_close(self) -> None:
+        adapter = _GatedClose()
+        handle = ServerHandle("s", lambda: adapter)
+        await handle.connect()
+        cancelled = asyncio.create_task(handle.close())
+        waiting = asyncio.create_task(handle.close())
+        await adapter.started.wait()
+        cancelled.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await cancelled
+        assert not waiting.done()
+        adapter.release.set()
+        await waiting
+        assert (adapter.attempts, adapter.cleaned) == (1, 1)
+
+    async def test_a_failed_close_is_reported_logged_and_not_retried(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        adapter = _GatedClose(failure=RuntimeError("socket stuck"))
+        handle = ServerHandle("s", lambda: adapter)
+        await handle.connect()
+        adapter.release.set()
+        with (
+            caplog.at_level(logging.WARNING, logger="mcp_capability_router"),
+            pytest.raises(RuntimeError, match="socket stuck"),
+        ):
+            await handle.close()
+        assert "Closing a retired adapter of server 's' failed" in caplog.text
+        assert (adapter.attempts, adapter.cleaned) == (1, 0)
+        assert handle._retired == set()
+        await handle.close()
+        assert adapter.attempts == 1
+
+    async def test_a_close_cancelled_from_outside_starts_again(self) -> None:
+        adapter = _GatedClose()
+        handle = ServerHandle("s", lambda: adapter)
+        await handle.connect()
+        closing = asyncio.create_task(handle.close())
+        await adapter.started.wait()
+        (connection,) = handle._retired
+        assert connection.closing is not None
+        connection.closing.cancel()
+        while adapter.attempts < 2:
+            await adapter.restarted.wait()
+            adapter.restarted.clear()
+        assert not closing.done()
+        adapter.release.set()
+        await closing
+        assert (adapter.attempts, adapter.cleaned) == (2, 1)
+        assert handle._retired == set()
+
+    async def test_a_retired_adapter_closes_after_its_last_lease(self) -> None:
+        adapters: list[_GatedClose] = []
+
+        def factory() -> _GatedClose:
+            adapters.append(_GatedClose())
+            adapters[-1].release.set()
+            return adapters[-1]
+
+        handle = ServerHandle("s", factory)
+        async with handle.lease() as held:
+            await handle.reconnect()
+            assert held is adapters[0]
+            assert not adapters[0].started.is_set()
+        assert (adapters[0].attempts, adapters[0].cleaned) == (1, 1)
+        assert handle._retired == set()
+        await handle.close()
+        assert [adapter.cleaned for adapter in adapters] == [1, 1]
+
+    async def test_concurrent_lifecycle_operations_close_every_adapter_once(self) -> None:
+        rng = random.Random(7)
+        for _ in range(25):
+            adapters = _Adapters()
+            handle = ServerHandle("s", adapters)
+            release = asyncio.Event()
+
+            async def operation(
+                handle: ServerHandle = handle, release: asyncio.Event = release
+            ) -> None:
+                async with handle.lease():
+                    await release.wait()
+
+            async def discard(handle: ServerHandle = handle) -> None:
+                async with handle.lease() as adapter:
+                    pass
+                await handle.discard(adapter)
+
+            actions = [operation, discard, handle.reconnect, handle.connect] * 3
+            rng.shuffle(actions)
+            tasks = [asyncio.create_task(action()) for action in actions]
+            for _ in range(rng.randrange(4)):
+                await asyncio.sleep(0)
+            for task in rng.sample(tasks, k=4):
+                task.cancel()
+            closing = asyncio.create_task(handle.close())
+            release.set()
+            async with asyncio.timeout(5):
+                await asyncio.gather(*tasks, return_exceptions=True)
+                await closing
+            assert all(adapter.closes == 1 for adapter in adapters)
+            assert handle._retired == set()
+            assert handle._current is None
+            assert handle._connecting is None
 
     async def test_concurrent_discards_reconnects_and_close_close_each_adapter_once(
         self,
@@ -542,6 +658,32 @@ class TestServerHandle:
         )
         await asyncio.gather(handle.close(), handle.close())
         assert all(adapter.closes == 1 for adapter in adapters)
+
+
+class _GatedClose(FakeAdapter):
+    """An adapter whose close blocks on `release` before it cleans up.
+
+    `attempts` counts calls of `close`, and `cleaned` the cleanups that
+    completed; with `failure`, the close raises it instead of cleaning up.
+    """
+
+    def __init__(self, failure: Exception | None = None) -> None:
+        super().__init__()
+        self.failure = failure
+        self.attempts = 0
+        self.cleaned = 0
+        self.started = asyncio.Event()
+        self.restarted = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def close(self) -> None:
+        self.attempts += 1
+        self.started.set()
+        self.restarted.set()
+        await self.release.wait()
+        if self.failure is not None:
+            raise self.failure
+        self.cleaned += 1
 
 
 class _Adapters:

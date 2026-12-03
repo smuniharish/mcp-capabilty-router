@@ -49,6 +49,15 @@ All notable changes are recorded here using
   the runtime consistent.
 - A failed reconnection closes the connection it replaced once no call uses it, and
   a connection that fails while opening or is cancelled is closed exactly once.
+- Closing a connection is one shared operation: a cancelled `close` leaves it
+  running instead of reporting it complete, a later `close` waits for the same
+  operation, and a failed close is reported rather than repeated.
+  `FastMCPAdapter.close` reports the session closed only once the client has
+  exited.
+- URLs whose password contains an unencoded `/` lose their user information in
+  errors and spans.
+- The core test suite runs without the `otel` extra, because the `test` group
+  includes `opentelemetry-sdk`.
 - A server whose change stream ends, or does not support notifications, is not
   subscribed to again until it reconnects; transient stream errors retry with
   backoff from 1 to 30 seconds.

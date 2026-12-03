@@ -31,7 +31,7 @@ from mcp_capability_router import (
     ServerConnectionError,
     ServerRequest,
 )
-from mcp_capability_router._internal.translation import translate_error
+from mcp_capability_router._internal.translation import redact_urls, translate_error
 from tests.support import FakeAdapter, mcp_resource
 
 if TYPE_CHECKING:
@@ -88,6 +88,34 @@ class TestRepresentations:
             ExecuteRequest(capability_id="crm:tool:login", arguments=arguments)
         )
 
+    def test_nested_authentication(self) -> None:
+        nested = {"auth": {"oauth": [{"client_secret": CLIENT_SECRET, "token": TOKEN}]}}
+        assert_hidden(
+            repr(RegisterServerRequest(server_id="crm", target=URL, client_options=nested)),
+            repr(FastMCPConfig(target={"mcpServers": {"crm": {"url": URL}}})),
+            repr(GatewayConfig(server_options={"auth": nested})),
+        )
+
+
+class TestUrls:
+    @pytest.mark.parametrize(
+        "url",
+        [
+            URL,
+            f"https://admin:{PASSWORD}/{TOKEN}@mcp.example.com/mcp",
+            f"'https://{TOKEN}@mcp.example.com:8443/mcp'",
+            f"wss://mcp.example.com/mcp?a=1&api_key={TOKEN}",
+        ],
+    )
+    def test_messages_keep_the_host_but_no_credentials(self, url: str) -> None:
+        redacted = redact_urls(f"request to {url} failed")
+        assert "mcp.example.com" in redacted
+        assert_hidden(redacted)
+
+    def test_queries_with_at_signs_keep_the_host(self) -> None:
+        redacted = redact_urls(f"https://mcp.example.com/x?email=a@b.com&token={TOKEN}")
+        assert redacted == "https://mcp.example.com/x"
+
 
 class TestValidationErrors:
     @pytest.mark.parametrize(
@@ -100,6 +128,9 @@ class TestValidationErrors:
             lambda: GatewayConfig(mode="tools", code_mode_options={"key": CLIENT_SECRET}),  # type: ignore[arg-type]
             lambda: ExecuteRequest(capability_id="", arguments={"api_key": TOKEN}),
             lambda: PromptRequest(capability_id="crm:prompt:p", arguments={"key": [PASSWORD]}),  # type: ignore[dict-item]
+            lambda: RegisterServerRequest(server_id="crm", target=URL, client_options=[TOKEN]),  # type: ignore[arg-type]
+            lambda: FastMCPConfig(target=URL, client_options=PASSWORD),  # type: ignore[arg-type]
+            lambda: GatewayConfig(server_options=[("auth", {"token": TOKEN})]),  # type: ignore[arg-type]
         ],
     )
     def test_never_repeat_values(self, build: Any) -> None:

@@ -55,7 +55,7 @@ def _codes() -> tuple[frozenset[int], frozenset[int], int, int]:
 
 
 _URL = re.compile(
-    r"(?P<scheme>[a-zA-Z][\w+.-]*://)(?:[^/\s'\"@]*@)?(?P<rest>[^\s'\"?#]*)"
+    r"(?P<scheme>[a-zA-Z][\w+.-]*://)(?:[^\s'\"@?#]*@)?(?P<rest>[^\s'\"?#]*)"
     r"(?:\?[^\s'\"#]*)?(?:#[^\s'\"]*)?"
 )
 
@@ -65,7 +65,8 @@ def redact_urls(message: str) -> str:
 
     Transport errors name the URL they failed on, and server URLs often carry
     credentials as `user:password@`, as query parameters such as `api_key`, or
-    as fragments such as `#access_token=`.
+    as fragments such as `#access_token=`. User information is matched up to the
+    last `@` before any query, so an unencoded `/` in a password stays hidden.
     """
     return _URL.sub(r"\g<scheme>\g<rest>", message)
 

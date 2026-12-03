@@ -39,10 +39,10 @@ update:
 
 | Capabilities | Index | Query | One server | Prompts only | 1 changed | 1% changed | 1% deleted | 16 concurrent | Memory |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1,000 | 1.9 s | 17 ms | 7 ms | 10 ms | 63 ms | 69 ms | 56 ms | 239 ms | 5 MB |
-| 10,000 | 8.9 s | 20 ms | 18 ms | 20 ms | 88 ms | 187 ms | 112 ms | 325 ms | 32 MB |
-| 50,000 | 43 s | 46 ms | 50 ms | 53 ms | 121 ms | 518 ms | 311 ms | 887 ms | 159 MB |
-| 100,000 | 92 s | 99 ms | 69 ms | 87 ms | 207 ms | 1.2 s | 1.2 s | 1.5 s | 332 MB |
+| 1,000 | 1.7 s | 13 ms | 6 ms | 8 ms | 53 ms | 60 ms | 46 ms | 206 ms | 5 MB |
+| 10,000 | 7.7 s | 16 ms | 17 ms | 21 ms | 69 ms | 123 ms | 123 ms | 256 ms | 32 MB |
+| 50,000 | 38 s | 39 ms | 49 ms | 47 ms | 115 ms | 515 ms | 288 ms | 650 ms | 159 MB |
+| 100,000 | 85 s | 71 ms | 77 ms | 96 ms | 213 ms | 1.3 s | 1.3 s | 1.4 s | 332 MB |
 
 Listing the registry takes under 2 ms even at 100,000 capabilities; the query time
 is the search itself. A query scoped to one server or one capability type still

@@ -684,19 +684,26 @@ class TestClose:
             def __init__(self) -> None:
                 super().__init__()
                 self.closing = asyncio.Event()
+                self.release = asyncio.Event()
+                self.cleaned = 0
 
             async def close(self) -> None:
+                self.closes += 1
                 self.closing.set()
-                await asyncio.Event().wait()
+                await self.release.wait()
+                self.cleaned += 1
 
         registry = Recording()
         breakers = AsyncCircuitBreakerFactory()
         adapter = StuckClose()
+        other = catalog()
         runtime = MCPRuntime(
             RuntimeConfig(registry=registry, resilience=ResiliencePolicy(circuit_breaker=breakers))
         )
         await register(runtime, "crm", lambda: adapter)
+        await register(runtime, "erp", lambda: other)
         await runtime.connect(request("crm"))
+        await runtime.connect(request("erp"))
         closing = asyncio.create_task(runtime.close())
         await adapter.closing.wait()
         closing.cancel()
@@ -704,7 +711,43 @@ class TestClose:
             await closing
         assert registry.closed
         assert breakers.listeners == {}
+        assert adapter.cleaned == 0
+        again = asyncio.create_task(runtime.close())
+        adapter.release.set()
+        await again
+        assert (adapter.closes, adapter.cleaned) == (1, 1)
+        assert other.closes == 1
         await runtime.close()
+        assert (adapter.closes, other.closes) == (1, 1)
+
+    async def test_a_repeated_close_reports_errors_of_the_adapters_it_waited_for(self) -> None:
+        class FailingClose(FakeAdapter):
+            def __init__(self) -> None:
+                super().__init__()
+                self.closing = asyncio.Event()
+                self.release = asyncio.Event()
+
+            async def close(self) -> None:
+                self.closes += 1
+                self.closing.set()
+                await self.release.wait()
+                raise OSError("adapter stuck")
+
+        adapter = FailingClose()
+        runtime = MCPRuntime()
+        await register(runtime, "crm", lambda: adapter)
+        await runtime.connect(request("crm"))
+        closing = asyncio.create_task(runtime.close())
+        await adapter.closing.wait()
+        closing.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await closing
+        again = asyncio.create_task(runtime.close())
+        adapter.release.set()
+        with pytest.raises(ExceptionGroup) as raised:
+            await again
+        assert [str(error) for error in raised.value.exceptions] == ["adapter stuck"]
+        assert adapter.closes == 1
 
 
 class GatedDiscovery(FakeAdapter):

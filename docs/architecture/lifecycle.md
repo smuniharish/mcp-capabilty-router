@@ -64,3 +64,8 @@ still waiting fail instead of connecting again.
 closes the registry and leaves the capabilities of a durable registry in place.
 If closing anything fails, or `close` is cancelled, every other resource is still
 closed, and the errors are raised together as an exception group.
+
+Each connection closes in one operation that every caller shares. Cancelling
+`close` does not cancel that operation: the connection keeps closing, and a later
+`close` waits for it to finish and raises its error. A connection whose close
+failed is not closed again.

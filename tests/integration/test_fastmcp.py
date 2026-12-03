@@ -43,6 +43,7 @@ from mcp_capability_router import (
     ServerRequest,
     ToolExecutionError,
 )
+from mcp_capability_router._internal.servers import ServerHandle
 from tests.support import capability_ids, demo_server
 
 if TYPE_CHECKING:
@@ -231,6 +232,118 @@ class TestFastMCPAdapter:
         )
         assert [message.data for message in results] == [2 * index for index in range(5)]
         await asyncio.create_task(adapter.close())
+        assert not adapter.client.is_connected()
+
+
+class _GatedExit:
+    """Wraps a client's exit to block on `release` first, counting the exits."""
+
+    def __init__(self, client: Client[Any], failure: Exception | None = None) -> None:
+        self.exit = client.__aexit__
+        self.failure = failure
+        self.calls = 0
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def __call__(self, *exc_info: object) -> None:
+        self.calls += 1
+        self.started.set()
+        await self.release.wait()
+        if self.failure is not None:
+            raise self.failure
+        await self.exit(*exc_info)
+
+
+class TestFastMCPAdapterClose:
+    async def test_a_cancelled_close_leaves_the_session_closing_until_its_exit_returns(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        adapter = FastMCPAdapter(FastMCPConfig(target=demo_server()))
+        await adapter.connect()
+        gated = _GatedExit(adapter.client)
+        monkeypatch.setattr(adapter.client, "__aexit__", gated)
+        first = asyncio.create_task(adapter.close())
+        await gated.started.wait()
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        assert adapter.client.is_connected()
+        assert adapter._connected
+        second = asyncio.create_task(adapter.close())
+        gated.release.set()
+        await second
+        assert not adapter.client.is_connected()
+        assert not adapter._connected
+        await adapter.close()
+        assert gated.calls == 1
+
+    async def test_concurrent_closes_exit_the_client_once(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        adapter = FastMCPAdapter(FastMCPConfig(target=demo_server()))
+        await adapter.connect()
+        gated = _GatedExit(adapter.client)
+        monkeypatch.setattr(adapter.client, "__aexit__", gated)
+        closes = [asyncio.create_task(adapter.close()) for _ in range(3)]
+        await gated.started.wait()
+        gated.release.set()
+        await asyncio.gather(*closes)
+        assert gated.calls == 1
+        assert not adapter.client.is_connected()
+
+    async def test_a_failed_exit_is_reported_by_every_close(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        adapter = FastMCPAdapter(FastMCPConfig(target=demo_server()))
+        await adapter.connect()
+        gated = _GatedExit(adapter.client, failure=RuntimeError("transport stuck"))
+        gated.release.set()
+        monkeypatch.setattr(adapter.client, "__aexit__", gated)
+        for _ in range(2):
+            with pytest.raises(RuntimeError, match="transport stuck"):
+                await adapter.close()
+        assert gated.calls == 1
+        assert adapter._connected
+        await gated.exit(None, None, None)
+        assert not adapter.client.is_connected()
+
+    async def test_an_exit_cancelled_from_outside_runs_again(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        adapter = FastMCPAdapter(FastMCPConfig(target=demo_server()))
+        await adapter.connect()
+        gated = _GatedExit(adapter.client)
+        monkeypatch.setattr(adapter.client, "__aexit__", gated)
+        first = asyncio.create_task(adapter.close())
+        await gated.started.wait()
+        assert adapter._closing is not None
+        adapter._closing.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        assert adapter._connected
+        gated.release.set()
+        await adapter.close()
+        assert gated.calls == 2
+        assert not adapter.client.is_connected()
+
+    async def test_a_server_handle_closes_a_real_session_after_a_cancelled_close(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        adapter = FastMCPAdapter(FastMCPConfig(target=demo_server()))
+        handle = ServerHandle("demo", lambda: adapter)
+        await handle.connect()
+        gated = _GatedExit(adapter.client)
+        monkeypatch.setattr(adapter.client, "__aexit__", gated)
+        first = asyncio.create_task(handle.close())
+        await gated.started.wait()
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        assert adapter.client.is_connected()
+        second = asyncio.create_task(handle.close())
+        gated.release.set()
+        await second
+        assert gated.calls == 1
         assert not adapter.client.is_connected()
 
 
