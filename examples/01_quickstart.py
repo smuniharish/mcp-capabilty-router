@@ -8,16 +8,28 @@ import asyncio
 
 from common import crm_server
 
-from mcp_capability_router import MCPRuntime, RefreshPolicy
+from mcp_capability_router import (
+    ExecuteRequest,
+    MCPRuntime,
+    RefreshPolicy,
+    RegisterServerRequest,
+    RetrieveRequest,
+)
 
 
 async def main() -> None:
     async with MCPRuntime() as runtime:
-        await runtime.register_mcp("crm", crm_server(), refresh=RefreshPolicy(on_register=True))
-        [match] = await runtime.retrieve("find a customer by name", limit=1)
+        await runtime.register(
+            RegisterServerRequest(
+                server_id="crm", target=crm_server(), refresh=RefreshPolicy(on_register=True)
+            )
+        )
+        [match] = await runtime.retrieve(RetrieveRequest(query="find a customer by name", limit=1))
         print(f"best match: {match.capability_id}")
 
-        result = await runtime.execute(match.capability_id, {"query": "acme"})
+        result = await runtime.execute(
+            ExecuteRequest(capability_id=match.capability_id, arguments={"query": "acme"})
+        )
         print(f"result: {result.data}")
 
 

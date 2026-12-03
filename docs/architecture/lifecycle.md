@@ -4,13 +4,14 @@ This page follows a server, a request, and a refresh through the runtime.
 
 ## Registering a server
 
-`register_server` and `register_mcp` validate the server ID and refresh policy.
+`register` takes a `RegisterServerRequest`, whose server ID, connection, and refresh
+policy are validated when the request is built.
 Connections are opened on demand, unless `on_register` requests a refresh before
 registration returns. A failed initial refresh undoes the registration. Configured
 interval and change-event refreshes run in the background.
 
 A registration that is interrupted by an unregistration or a shutdown is undone, and
-`register_server` raises. A server ID cannot be registered again until its previous
+`register` raises. A server ID cannot be registered again until its previous
 server is fully closed.
 
 ## Routing a request
@@ -47,18 +48,19 @@ a lost connection, the next operation reconnects.
 
 Manual calls and configured registration, interval, change-event, or query-miss
 triggers refresh a server's tools, resources, and prompts. Successful discovery
-updates the registry, including removal of capabilities the server no longer offers;
-failed discovery removes nothing. A manual refresh returns its result or raises
-`RefreshError`; a background failure is logged and a later trigger can retry.
+updates the registry, including removal of capabilities that the server does not offer anymore;
+failed discovery removes nothing. A manual refresh returns the result of each server, or
+raises an `ExceptionGroup` with a `RefreshError` for each server that failed once every
+refresh has completed; a background failure is logged and a later trigger can retry.
 
 ## Shutting down
 
-`unregister_server` stops one server, and `close` stops all of them. Each waits for a
+`unregister` stops one server, and `close` stops all of them. Each waits for a
 registration that is still in progress, which is then undone, and for a running
 refresh. Background refreshes stop, the connection closes, and operations that were
 still waiting fail instead of connecting again.
 
-`unregister_server` also removes the server's capabilities from the registry. `close`
+`unregister` also removes the server's capabilities from the registry. `close`
 closes the registry and leaves the capabilities of a durable registry in place.
 If closing anything fails, or `close` is cancelled, every other resource is still
 closed, and the errors are raised together as an exception group.

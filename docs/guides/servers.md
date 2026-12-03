@@ -1,12 +1,13 @@
 # Connecting MCP servers
 
 The runtime reaches MCP servers through adapters. `FastMCPAdapter` connects to every
-server that [FastMCP](https://gofastmcp.com) can reach, and `register_mcp` registers
-one in a single call.
+server that [FastMCP](https://gofastmcp.com) can reach. `register` takes a
+`RegisterServerRequest` with exactly one of a `target`, which the runtime reaches
+through a `FastMCPAdapter`, and an `adapter_factory`, which creates any adapter.
 
 ## Choose a target
 
-`register_mcp` accepts anything that a `fastmcp.Client` accepts:
+`target` accepts anything that a `fastmcp.Client` accepts:
 
 | Target | Connects to |
 | --- | --- |
@@ -20,21 +21,32 @@ one in a single call.
 ```python
 from fastmcp.client.transports import NpxStdioTransport, UvxStdioTransport
 
-await runtime.register_mcp("docs", "https://docs.example.com/mcp")
-await runtime.register_mcp(
-    "files", NpxStdioTransport("@modelcontextprotocol/server-filesystem", ["/data"])
+from mcp_capability_router import RegisterServerRequest
+
+await runtime.register(
+    RegisterServerRequest(server_id="docs", target="https://docs.example.com/mcp")
 )
-await runtime.register_mcp("fetch", UvxStdioTransport("mcp-server-fetch"))
-await runtime.register_mcp(
-    "tickets",
-    {
-        "mcpServers": {
-            "tickets": {
-                "url": "https://tickets.example.com/mcp",
-                "headers": {"Authorization": f"Bearer {token}"},
+await runtime.register(
+    RegisterServerRequest(
+        server_id="files",
+        target=NpxStdioTransport("@modelcontextprotocol/server-filesystem", ["/data"]),
+    )
+)
+await runtime.register(
+    RegisterServerRequest(server_id="fetch", target=UvxStdioTransport("mcp-server-fetch"))
+)
+await runtime.register(
+    RegisterServerRequest(
+        server_id="tickets",
+        target={
+            "mcpServers": {
+                "tickets": {
+                    "url": "https://tickets.example.com/mcp",
+                    "headers": {"Authorization": f"Bearer {token}"},
+                }
             }
-        }
-    },
+        },
+    )
 )
 ```
 
@@ -44,35 +56,58 @@ server.
 
 ## Authenticate
 
-Pass credentials through the target, never through tool arguments. For a bearer
-token or OAuth, configure the client or the transport:
+Pass credentials through the connection, never through tool arguments. For a bearer
+token or OAuth, set `client_options`, the keyword arguments of the `fastmcp.Client`
+that each connection to the target creates, or configure the transport or the client
+yourself:
 
 ```python
 from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
 
-await runtime.register_mcp("crm", Client("https://crm.example.com/mcp", auth=crm_token))
-await runtime.register_mcp(
-    "billing",
-    StreamableHttpTransport("https://billing.example.com/mcp", headers={"X-Tenant": tenant_id}),
+from mcp_capability_router import RegisterServerRequest
+
+await runtime.register(
+    RegisterServerRequest(
+        server_id="crm",
+        target="https://crm.example.com/mcp",
+        client_options={"auth": crm_token, "timeout": 30},
+    )
 )
-await runtime.register_mcp("calendar", Client("https://cal.example.com/mcp", auth="oauth"))
+await runtime.register(
+    RegisterServerRequest(
+        server_id="billing",
+        target=StreamableHttpTransport(
+            "https://billing.example.com/mcp", headers={"X-Tenant": tenant_id}
+        ),
+    )
+)
+await runtime.register(
+    RegisterServerRequest(
+        server_id="calendar", target=Client("https://cal.example.com/mcp", auth="oauth")
+    )
+)
 ```
+
+`client_options` also accepts `roots` and the sampling, elicitation, logging,
+progress, and message handlers of `fastmcp.Client`. They apply to a target that is not
+a prebuilt `fastmcp.Client`; a prebuilt client keeps its own configuration.
 
 To add credentials to every operation, such as a short-lived token from a secret
 store, use a custom adapter factory or an [interceptor](extending.md#interceptors).
 
 ## Connection lifecycle
 
-Registration stores the adapter factory and connects to nothing. The runtime creates
+Registration stores how to create the adapter and connects to nothing. The runtime creates
 the adapter and opens its connection when the first operation needs the server, and
 keeps it open for every later operation.
 
 | Call | Effect |
 | --- | --- |
-| `connect(server_id)` | Opens the connection now, for example to fail fast at startup. |
-| `reconnect(server_id)` | Closes the connection and opens a new one with a new adapter. |
-| `unregister_server(server_id)` | Stops automatic refreshes, closes the connection, and removes the capabilities of the server. |
+| `connect(ServerRequest(server_id=...))` | Opens the connection now, for example to fail fast at startup. |
+| `reconnect(ServerRequest(server_id=...))` | Closes the connection and opens a new one with a new adapter. |
+| `health(ServerRequest(server_id=...))` | Returns the `HealthState` of the server, derived from its circuit breakers. |
+| `unregister(ServerRequest(server_id=...))` | Stops automatic refreshes, closes the connection, and removes the capabilities of the server. |
 | `close()` | Closes every server, background task, and the registry. |
 
 When an operation fails because the connection was lost, the runtime discards the
@@ -97,7 +132,8 @@ resilience pipeline as `connect` operations.
 ## Write a custom adapter
 
 Subclass the `MCPAdapter` ABC to reach a service that FastMCP cannot. Register it
-with a factory, which the runtime calls on first use and after every reconnect:
+with an `adapter_factory`, which the runtime calls on first use and after every
+reconnect; it may be an async function:
 
 ```python
 from collections.abc import Mapping
@@ -105,7 +141,7 @@ from typing import Any
 
 from mcp import types
 
-from mcp_capability_router import MCPAdapter
+from mcp_capability_router import MCPAdapter, RegisterServerRequest
 
 
 class CatalogAdapter(MCPAdapter):
@@ -148,10 +184,36 @@ class CatalogAdapter(MCPAdapter):
 
 
 assert isinstance(CatalogAdapter("https://catalog.internal"), MCPAdapter)
-await runtime.register_server("catalog", lambda: CatalogAdapter("https://catalog.internal"))
+await runtime.register(
+    RegisterServerRequest(
+        server_id="catalog", adapter_factory=lambda: CatalogAdapter("https://catalog.internal")
+    )
+)
 ```
 
 Raise the router's [exceptions](../api/errors.md), such as `ServerConnectionError`
 or `ToolExecutionError`, so that the resilience pipeline classifies failures
-correctly. To change one behavior of FastMCP servers, subclass `FastMCPAdapter`
-instead.
+correctly.
+
+To change one behavior of FastMCP servers, subclass `FastMCPAdapter` and register it
+with an adapter factory. Its constructor takes a `FastMCPConfig` with the `target` and
+the `client_options`:
+
+```python
+from collections.abc import Mapping
+from typing import Any
+
+from mcp_capability_router import FastMCPAdapter, FastMCPConfig, RegisterServerRequest
+
+
+class AuditedAdapter(FastMCPAdapter):
+    async def call_tool(self, name: str, arguments: Mapping[str, Any]) -> Any:
+        print(f"calling {name}")
+        return await super().call_tool(name, arguments)
+
+
+config = FastMCPConfig(target="https://docs.example.com/mcp", client_options={"timeout": 30})
+await runtime.register(
+    RegisterServerRequest(server_id="docs", adapter_factory=lambda: AuditedAdapter(config))
+)
+```

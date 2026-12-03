@@ -6,7 +6,11 @@
 
 ::: mcp_capability_router.ToolResultCache
 
+::: mcp_capability_router.ToolResultCacheConfig
+
 ::: mcp_capability_router.TracingMode
+
+::: mcp_capability_router.OpenTelemetryConfig
 
 ::: mcp_capability_router.otel.OpenTelemetryInterceptor
 

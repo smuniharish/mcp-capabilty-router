@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import functools
-import inspect
 import logging
 import time
 from dataclasses import dataclass, field
@@ -15,26 +14,22 @@ from fastmcp.telemetry import suppress_fastmcp_telemetry
 from purgatory import AsyncCircuitBreakerFactory
 from purgatory.domain.model import CLOSED, HALF_OPENED, OPENED, OpenedState
 
-from ..contracts import Interceptor, InterceptorLike, Operation, OperationContext
-from ..errors import CircuitOpenError, ConfigurationError
+from ..contracts import InterceptorLike, Operation, OperationContext
+from ..errors import CircuitOpenError
 from ..models import HealthState, Tool
 from ..otel import OpenTelemetryInterceptor
 from ..resilience import ResiliencePolicy, is_retryable
 from . import metrics
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Iterable
+    from collections.abc import Awaitable, Callable
 
-    from opentelemetry.trace import TracerProvider
     from purgatory.domain.model import Context
-    from refresh_engine import MetricsSink
     from tenacity import AsyncRetrying
 
-    from ..otel import TracingMode
+    from ..config import RuntimeConfig
 
 logger = logging.getLogger("mcp_capability_router")
-
-_TRACING_MODES = ("router", "fastmcp", "all", "off")
 
 _SEVERITY = (
     HealthState.HEALTHY,
@@ -114,51 +109,18 @@ class OperationPipeline:
     limiter and the timeout. Every operation also records metrics.
     """
 
-    def __init__(
-        self,
-        *,
-        max_concurrency: int,
-        policy: ResiliencePolicy,
-        interceptors: Iterable[InterceptorLike],
-        metrics_sink: MetricsSink | None,
-        tracing: TracingMode = "router",
-        tracer_provider: TracerProvider | None = None,
-        capture_tool_content: bool = True,
-    ) -> None:
-        """Validate and store the configuration."""
-        if (
-            isinstance(max_concurrency, bool)
-            or not isinstance(max_concurrency, int)
-            or max_concurrency < 1
-        ):
-            msg = f"max_concurrency must be a positive integer, got {max_concurrency!r}"
-            raise ConfigurationError(msg)
-        if not isinstance(policy, ResiliencePolicy):
-            msg = f"resilience must be a ResiliencePolicy, got {type(policy).__name__}"
-            raise ConfigurationError(msg)
-        chain = tuple(interceptors)
-        for interceptor in chain:
-            if not isinstance(interceptor, Interceptor) and not inspect.iscoroutinefunction(
-                interceptor
-            ):
-                msg = f"interceptor {interceptor!r} is neither an Interceptor nor an async function"
-                raise ConfigurationError(msg)
-        if tracing not in _TRACING_MODES:
-            msg = f"tracing must be one of {', '.join(map(repr, _TRACING_MODES))}, got {tracing!r}"
-            raise ConfigurationError(msg)
-        # Created in every mode so that `tracer_provider` is always validated.
-        router_spans = OpenTelemetryInterceptor(
-            tracer_provider=tracer_provider, capture_tool_content=capture_tool_content
-        )
-        if tracing in ("router", "all") and not any(
+    def __init__(self, config: RuntimeConfig) -> None:
+        """Run operations as `config` describes."""
+        chain = config.interceptors
+        if config.tracing in ("router", "all") and not any(
             isinstance(interceptor, OpenTelemetryInterceptor) for interceptor in chain
         ):
-            chain = (router_spans, *chain)
-        self._suppress_fastmcp = tracing in ("router", "off")
-        self._semaphore = asyncio.Semaphore(max_concurrency)
-        self._policy = policy
+            chain = (OpenTelemetryInterceptor(config.telemetry), *chain)
+        self._suppress_fastmcp = config.tracing in ("router", "off")
+        self._semaphore = asyncio.Semaphore(config.max_concurrency)
+        self._policy = config.resilience
         self._interceptors: tuple[InterceptorLike, ...] = chain
-        self._metrics = metrics_sink
+        self._metrics = config.metrics
         self._servers: dict[str, _ServerState] = {}
         self._listeners: dict[AsyncCircuitBreakerFactory, int] = {}
         self._initialized: set[AsyncCircuitBreakerFactory] = set()
@@ -172,14 +134,7 @@ class OperationPipeline:
         return self._policy
 
     def add_server(self, server_id: str, policy: ResiliencePolicy | None) -> None:
-        """Start tracking the circuits and health of a server.
-
-        Raises:
-            ConfigurationError: If `policy` is not a `ResiliencePolicy`.
-        """
-        if policy is not None and not isinstance(policy, ResiliencePolicy):
-            msg = f"resilience must be a ResiliencePolicy, got {type(policy).__name__}"
-            raise ConfigurationError(msg)
+        """Start tracking the circuits and health of a server."""
         state = _ServerState.create(policy if policy is not None else self._policy)
         count = self._listeners.get(state.breakers, 0)
         if not count:

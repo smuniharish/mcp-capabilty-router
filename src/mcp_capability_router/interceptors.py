@@ -9,16 +9,17 @@ import json
 import time
 from abc import ABC, abstractmethod
 from collections import OrderedDict
-from typing import TYPE_CHECKING, Any
+from collections.abc import Callable
+from typing import Any
 
 from fastmcp.client.client import CallToolResult
+from pydantic import TypeAdapter
 
+from ._internal.model import FrozenModel, PositiveInt, PositiveSeconds
 from .contracts import CallNext, Interceptor, Operation, OperationContext
-from .errors import ConfigurationError
 from .models import Tool
 
-if TYPE_CHECKING:
-    from collections.abc import Callable
+_MAX_ENTRIES: TypeAdapter[int] = TypeAdapter(PositiveInt)
 
 
 class ResultCacheStore(ABC):
@@ -48,16 +49,13 @@ class ResultCacheStore(ABC):
 class InMemoryResultCacheStore(ResultCacheStore):
     """Keeps cached results in memory, evicting the least recently used first."""
 
-    def __init__(self, *, max_entries: int = 1024) -> None:
+    def __init__(self, max_entries: int = 1024) -> None:
         """Create a store of at most `max_entries` results.
 
         Raises:
-            ConfigurationError: If `max_entries` is not a positive integer.
+            pydantic.ValidationError: If `max_entries` is not a positive integer.
         """
-        if isinstance(max_entries, bool) or not isinstance(max_entries, int) or max_entries < 1:
-            msg = f"max_entries must be a positive integer, got {max_entries!r}"
-            raise ConfigurationError(msg)
-        self._max_entries = max_entries
+        self._max_entries = _MAX_ENTRIES.validate_python(max_entries)
         self._entries: OrderedDict[str, tuple[float, Any]] = OrderedDict()
 
     def __len__(self) -> int:
@@ -96,6 +94,23 @@ def _read_only(tool: Tool) -> bool:
     return tool.read_only
 
 
+class ToolResultCacheConfig(FrozenModel):
+    """How `ToolResultCache` caches tool results.
+
+    Raises:
+        pydantic.ValidationError: If a value is invalid.
+    """
+
+    ttl: PositiveSeconds = 300.0
+    """How long a result stays cached, in seconds."""
+
+    store: ResultCacheStore | None = None
+    """Where results are kept; an `InMemoryResultCacheStore` when `None`."""
+
+    cacheable: Callable[[Tool], bool] | None = None
+    """Selects the tools whose results are cached; the read-only tools when `None`."""
+
+
 class ToolResultCache(Interceptor):
     """Caches the results of read-only tool calls.
 
@@ -111,42 +126,24 @@ class ToolResultCache(Interceptor):
 
     Example:
         ```python
-        runtime = MCPRuntime(interceptors=[ToolResultCache(ttl=60)])
+        cache = ToolResultCache(ToolResultCacheConfig(ttl=60))
+        runtime = MCPRuntime(RuntimeConfig(interceptors=[cache]))
         ```
     """
 
-    def __init__(
-        self,
-        *,
-        ttl: float = 300.0,
-        store: ResultCacheStore | None = None,
-        cacheable: Callable[[Tool], bool] | None = None,
-    ) -> None:
-        """Create a cache.
-
-        Args:
-            ttl: How long a result stays cached, in seconds.
-            store: Where results are kept; an `InMemoryResultCacheStore` when
-                `None`.
-            cacheable: Selects the tools whose results are cached; the read-only
-                tools when `None`.
-
-        Raises:
-            ConfigurationError: If an argument is invalid.
-        """
-        if isinstance(ttl, bool) or not isinstance(ttl, int | float) or not ttl > 0:
-            msg = f"ttl must be a positive number of seconds, got {ttl!r}"
-            raise ConfigurationError(msg)
-        if store is not None and not isinstance(store, ResultCacheStore):
-            msg = f"store {store!r} does not subclass ResultCacheStore"
-            raise ConfigurationError(msg)
-        if cacheable is not None and not callable(cacheable):
-            msg = f"cacheable {cacheable!r} is not callable"
-            raise ConfigurationError(msg)
-        self._ttl = float(ttl)
-        self._store = store if store is not None else InMemoryResultCacheStore()
-        self._cacheable = cacheable if cacheable is not None else _read_only
+    def __init__(self, config: ToolResultCacheConfig | None = None) -> None:
+        """Create a cache; `ToolResultCacheConfig()` when `config` is `None`."""
+        config = config if config is not None else ToolResultCacheConfig()
+        self._config = config
+        self._ttl = config.ttl
+        self._store = config.store if config.store is not None else InMemoryResultCacheStore()
+        self._cacheable = config.cacheable if config.cacheable is not None else _read_only
         self._pending: dict[str, asyncio.Future[Any]] = {}
+
+    @property
+    def config(self) -> ToolResultCacheConfig:
+        """The configuration of the cache."""
+        return self._config
 
     @property
     def store(self) -> ResultCacheStore:

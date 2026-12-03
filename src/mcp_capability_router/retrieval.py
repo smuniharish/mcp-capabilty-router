@@ -10,34 +10,40 @@ import heapq
 import re
 from abc import ABC, abstractmethod
 from collections import Counter
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Self
 
 import pydantic
 import retrievalloom
+from pydantic import InstanceOf, model_validator
 from retrievalloom import (
     ChannelsConfig,
     Components,
+    DeleteRequest,
     DocumentInput,
     EngineConfig,
     EngineResources,
+    EngineSetup,
     FusionConfig,
     FuzzyConfig,
     In,
     IndexChannelConfig,
+    IngestionRequest,
     MethodConfig,
     Not,
     RerankingConfig,
     RetrievalConfig,
     RetrievalEngine,
+    RetrievalExecutionConfig,
+    RetrievalRequest,
     Scope,
     SourceDescriptor,
     TextRepresentation,
 )
 from retrievalloom.contracts.component import ComponentInfo, make_info
-from retrievalloom.contracts.models import EmbeddingModelABC, RerankerABC, TokenizerABC
+from retrievalloom.contracts.models import EmbeddingModelABC, TokenizerABC
 from retrievalloom.domain.reports import IngestOutcome
 
-from ._internal.naming import validate_limit, validate_positive
+from ._internal.model import FrozenModel, PositiveInt, Text
 from .contracts import CapabilityRetriever
 from .errors import ConfigurationError
 from .models import Capability, Resource
@@ -304,18 +310,88 @@ class _EmbeddingModel(EmbeddingModelABC):
         return await self._embedder.embed_query(text)
 
 
+class LoomRetrieverConfig(FrozenModel):
+    """How `LoomRetriever` builds its RetrievalLoom engine and queries it.
+
+    `config`, `components`, `resources`, and `engine_id` are the fields of the
+    engine's `retrievalloom.EngineSetup`, so every RetrievalLoom component can be
+    replaced: durable stores, a reranker such as a cross-encoder in
+    `components.reranker`, an access policy, a cache, or a provenance recorder.
+    `principal`, `claims`, and `execution` are passed with every request, so an
+    access policy sees who asks.
+
+    Raises:
+        pydantic.ValidationError: If a value is invalid, or an embedding model is
+            given both as `embedder` and as `components.embedding`.
+    """
+
+    embedder: Embedder | None = None
+    """Embeds capabilities and queries for dense ranking."""
+
+    config: EngineConfig | None = None
+    """The engine configuration. When `None`, BM25 alone, fused with the
+    embeddings when there are any, and reranking only with a reranker."""
+
+    components: InstanceOf[Components] | None = None
+    """RetrievalLoom components, such as durable stores or a reranker. The
+    retriever never closes components it is given."""
+
+    resources: InstanceOf[EngineResources] | None = None
+    """RetrievalLoom engine resources. A `data_dir` keeps the index in files, kept
+    across restarts."""
+
+    engine_id: Text | None = None
+    """The ID of the engine in RetrievalLoom's logs, metrics, and provenance."""
+
+    scope: Scope = Scope(tenant_id="mcp-capability-router", collection="capabilities")
+    """The RetrievalLoom tenant, namespace, and collection that hold the
+    capabilities. Give each runtime that indexes a different catalog in a shared
+    store its own collection."""
+
+    principal: Text | None = None
+    """The principal of every ingestion, deletion, and query, for access policies."""
+
+    claims: tuple[Text, ...] = ()
+    """The claims of every query, for access policies."""
+
+    execution: RetrievalExecutionConfig = RetrievalExecutionConfig()
+    """Per-query overrides of the engine configuration, such as a timeout or the
+    ranking methods. Empty by default, so the engine configuration applies."""
+
+    fetch_limit: PositiveInt = 50
+    """How many matches to fetch from the engine before ties are broken; at least
+    the requested limit."""
+
+    max_documents: PositiveInt = 50_000
+    """Number of capabilities to keep indexed. When exceeded, the capabilities seen
+    least recently are dropped; the candidates of the current query are always
+    kept."""
+
+    @model_validator(mode="after")
+    def _one_embedding_model(self) -> Self:
+        components = self.components
+        if (
+            self.embedder is not None
+            and components is not None
+            and components.embedding is not None
+        ):
+            msg = "give the embedder either as embedder or as components.embedding, not both"
+            raise ValueError(msg)
+        return self
+
+
 class LoomRetriever(CapabilityRetriever):
     """Ranks capabilities with a RetrievalLoom engine.
 
-    The default retriever of `MCPRuntime`. Without arguments it keeps an
+    The default retriever of `MCPRuntime`. Without a configuration it keeps an
     in-memory engine, needs no model and no service, and ranks with BM25. Give
     it an `Embedder` to rank by meaning as well: BM25 and the embeddings are
-    fused by reciprocal rank fusion. Give it a RetrievalLoom reranker to reorder
-    the fused matches with a cross-encoder. Give it RetrievalLoom `Components`,
-    for example a Qdrant vector store, to keep the index in a service shared
-    between processes, or `EngineResources` with a `data_dir` to keep it in
-    files across restarts. A `config` replaces the engine
-    configuration, including the ranking methods and their fusion.
+    fused by reciprocal rank fusion. Give it a RetrievalLoom reranker in
+    `components` to reorder the fused matches with a cross-encoder, durable
+    stores, for example a Qdrant vector store, to keep the index in a service
+    shared between processes, or `EngineResources` with a `data_dir` to keep it
+    in files across restarts. A `config` replaces the engine configuration,
+    including the ranking methods and their fusion.
 
     Keyword ranking matches words in capability metadata, including words in
     identifiers and related word forms.
@@ -331,98 +407,38 @@ class LoomRetriever(CapabilityRetriever):
         from retrievalloom.index.vector import QdrantVectorStore
 
         retriever = LoomRetriever(
-            embedder=my_embedder,
-            reranker=my_reranker,
-            components=Components(vector_store=QdrantVectorStore(url="http://localhost:6333")),
+            LoomRetrieverConfig(
+                embedder=my_embedder,
+                components=Components(
+                    reranker=my_reranker,
+                    vector_store=QdrantVectorStore(url="http://localhost:6333"),
+                ),
+            )
         )
-        runtime = MCPRuntime(retriever=retriever)
+        runtime = MCPRuntime(RuntimeConfig(retriever=retriever))
         ```
     """
 
-    def __init__(
-        self,
-        *,
-        embedder: Embedder | None = None,
-        reranker: RerankerABC | None = None,
-        components: Components | None = None,
-        config: EngineConfig | None = None,
-        resources: EngineResources | None = None,
-        tenant_id: str = "mcp-capability-router",
-        collection: str = "capabilities",
-        fetch_limit: int = 50,
-        max_documents: int = 50_000,
-    ) -> None:
-        """Create a retriever.
-
-        Args:
-            embedder: Embeds capabilities and queries for dense ranking.
-            reranker: Reorders the fused matches, for example a cross-encoder.
-            components: RetrievalLoom components, such as durable stores. The
-                retriever never closes components it is given.
-            config: The engine configuration. When `None`, BM25 alone, fused
-                with the embeddings when there are any, and reranking only with
-                a reranker.
-            resources: RetrievalLoom engine resources. A `data_dir` keeps the
-                index in files, kept across restarts.
-            tenant_id: The RetrievalLoom tenant that holds the capabilities.
-            collection: The collection that holds the capabilities. Give each
-                runtime that indexes a different catalog in a shared store its
-                own collection.
-            fetch_limit: How many matches to fetch from the engine before ties
-                are broken; at least the requested limit.
-            max_documents: Number of capabilities to keep indexed. When
-                exceeded, the capabilities seen least recently are dropped; the
-                candidates of the current query are always kept.
-
-        Raises:
-            ConfigurationError: If an argument is invalid, or a component is
-                given both directly and in `components`.
-        """
-        if embedder is not None and not isinstance(embedder, Embedder):
-            msg = f"embedder {embedder!r} does not subclass Embedder"
-            raise ConfigurationError(msg)
-        if reranker is not None and not isinstance(reranker, RerankerABC):
-            msg = f"reranker {reranker!r} does not subclass retrievalloom RerankerABC"
-            raise ConfigurationError(msg)
-        if components is not None and not isinstance(components, Components):
-            msg = f"components {components!r} is not a retrievalloom Components"
-            raise ConfigurationError(msg)
-        if config is not None and not isinstance(config, EngineConfig):
-            msg = f"config {config!r} is not a retrievalloom EngineConfig"
-            raise ConfigurationError(msg)
-        if resources is not None and not isinstance(resources, EngineResources):
-            msg = f"resources {resources!r} is not a retrievalloom EngineResources"
-            raise ConfigurationError(msg)
-        if components is not None:
-            for name, value in (("embedder", embedder), ("reranker", reranker)):
-                field = "embedding" if name == "embedder" else name
-                if value is not None and getattr(components, field) is not None:
-                    msg = f"give the {name} either directly or as components.{field}, not both"
-                    raise ConfigurationError(msg)
-        try:
-            self._scope = Scope(tenant_id=tenant_id, collection=collection)
-        except pydantic.ValidationError as error:
-            msg = f"invalid tenant_id {tenant_id!r} or collection {collection!r}: {error}"
-            raise ConfigurationError(msg) from error
-        if config is None:
-            config = _default_config(
-                embeds=embedder is not None
-                or (components is not None and components.embedding is not None),
-                reranks=reranker is not None
-                or (components is not None and components.reranker is not None),
+    def __init__(self, config: LoomRetrieverConfig | None = None) -> None:
+        """Create a retriever; `LoomRetrieverConfig()` when `config` is `None`."""
+        config = config if config is not None else LoomRetrieverConfig()
+        components = config.components
+        self._settings = config
+        self._embeds = config.embedder is not None or (
+            components is not None and components.embedding is not None
+        )
+        self._engine_config = (
+            config.config
+            if config.config is not None
+            else _default_config(
+                embeds=self._embeds,
+                reranks=components is not None and components.reranker is not None,
             )
-        self._embedder = embedder
-        self._reranker = reranker
-        self._components = components
-        self._config = config
-        self._resources = resources
+        )
         # Only an engine of its own, kept in memory, holds just what this
         # retriever indexed, so a query may skip or invert the candidate filter.
-        self._private = components is None and (resources is None or resources.data_dir is None)
-        self._fetch_limit = validate_positive("fetch_limit", fetch_limit)
-        self._max_documents = validate_positive("max_documents", max_documents)
-        self._embeds = embedder is not None or (
-            components is not None and components.embedding is not None
+        self._private = components is None and (
+            config.resources is None or config.resources.data_dir is None
         )
         self._engine: RetrievalEngine | None = None
         self._tokenizer = _CapabilityTokenizer()
@@ -432,6 +448,11 @@ class LoomRetriever(CapabilityRetriever):
         self._lock = asyncio.Lock()
 
     @property
+    def config(self) -> LoomRetrieverConfig:
+        """The configuration of the retriever."""
+        return self._settings
+
+    @property
     def engine(self) -> RetrievalEngine | None:
         """The RetrievalLoom engine, created by the first query and dropped by `close`."""
         return self._engine
@@ -439,7 +460,7 @@ class LoomRetriever(CapabilityRetriever):
     @property
     def scope(self) -> Scope:
         """The RetrievalLoom scope that holds the capabilities."""
-        return self._scope
+        return self._settings.scope
 
     async def retrieve(
         self, query: str, candidates: Sequence[Capability], *, limit: int
@@ -452,25 +473,32 @@ class LoomRetriever(CapabilityRetriever):
         capability-ID order.
 
         Raises:
-            ConfigurationError: If `limit` is not a positive integer, or the
-                engine rejects its configuration or components.
+            ConfigurationError: If the engine rejects its configuration or
+                components.
         """
-        validate_limit(limit)
         if not candidates:
             return []
         by_id = {capability.capability_id: capability for capability in candidates}
         engine = await self._index(by_id)
-        query = query[: self._config.retrieval.max_query_chars]
+        query = query[: self._engine_config.retrieval.max_query_chars]
         if not query.strip() or (not self._embeds and not _query_tokens(query)):
             return heapq.nsmallest(limit, by_id.values(), key=lambda c: c.capability_id)
         top_k = min(
-            max(limit, self._fetch_limit),
+            max(limit, self._settings.fetch_limit),
             len(by_id),
-            self._config.retrieval.default_tenant_policy.max_top_k,
+            self._engine_config.retrieval.default_tenant_policy.max_top_k,
         )
         try:
             result = await engine.retrieve(
-                query, scope=self._scope, filters=self._filter(by_id), top_k=top_k
+                RetrievalRequest(
+                    query=query,
+                    scope=self._settings.scope,
+                    top_k=top_k,
+                    filters=self._filter(by_id),
+                    claims=self._settings.claims,
+                    principal=self._settings.principal,
+                    execution=self._settings.execution,
+                )
             )
         except _CONFIGURATION_ERRORS as error:
             raise ConfigurationError(str(error)) from error
@@ -523,23 +551,26 @@ class LoomRetriever(CapabilityRetriever):
     async def _start(self) -> RetrievalEngine:
         if self._engine is not None:
             return self._engine
-        components = self._components or Components()
+        settings = self._settings
+        components = settings.components or Components()
         tokenizer = self._tokenizer if components.tokenizer is None else components.tokenizer
         embedding = components.embedding
-        if self._embedder is not None:
-            probe = await self._embedder.embed_query("capability")
+        if settings.embedder is not None:
+            probe = await settings.embedder.embed_query("capability")
             if not probe:
                 msg = "the embedder returned an empty vector"
                 raise ConfigurationError(msg)
-            embedding = _EmbeddingModel(self._embedder, len(probe))
-        reranker = components.reranker if self._reranker is None else self._reranker
+            embedding = _EmbeddingModel(settings.embedder, len(probe))
         try:
             engine = RetrievalEngine(
-                self._config,
-                dataclasses.replace(
-                    components, tokenizer=tokenizer, embedding=embedding, reranker=reranker
-                ),
-                self._resources,
+                EngineSetup(
+                    config=self._engine_config,
+                    components=dataclasses.replace(
+                        components, tokenizer=tokenizer, embedding=embedding
+                    ),
+                    resources=settings.resources or EngineResources(),
+                    engine_id=settings.engine_id,
+                )
             )
             try:
                 await engine.initialize()
@@ -554,12 +585,12 @@ class LoomRetriever(CapabilityRetriever):
     async def _ingest(
         self, engine: RetrievalEngine, changed: list[tuple[str, Capability, str]]
     ) -> None:
-        size = self._config.ingestion.limits.max_documents_per_call
+        size = self._engine_config.ingestion.limits.max_documents_per_call
         for start in range(0, len(changed), size):
             batch = changed[start : start + size]
             for _, capability, text in batch:
                 self._tokenizer.add(text, capability)
-            documents = [
+            documents = tuple(
                 DocumentInput(
                     id=_document_id(key),
                     metadata={"capability_id": key, "type": capability.type},
@@ -570,9 +601,15 @@ class LoomRetriever(CapabilityRetriever):
                     representations=(TextRepresentation(text=text),),
                 )
                 for key, capability, text in batch
-            ]
+            )
             try:
-                report = await engine.ingest(documents, scope=self._scope)
+                report = await engine.ingest(
+                    IngestionRequest(
+                        documents=documents,
+                        scope=self._settings.scope,
+                        principal=self._settings.principal,
+                    )
+                )
             except _CONFIGURATION_ERRORS as error:
                 for _, _, text in batch:
                     self._tokenizer.discard(text)
@@ -590,14 +627,20 @@ class LoomRetriever(CapabilityRetriever):
                 self._texts[key] = text
 
     async def _evict(self, engine: RetrievalEngine) -> None:
-        overflow = len(self._texts) - self._max_documents
+        overflow = len(self._texts) - self._settings.max_documents
         if overflow <= 0:
             return
         idle = [key for key, seen in self._seen.items() if seen < self._queries]
         stale = heapq.nsmallest(overflow, idle, key=self._seen.__getitem__)
         if not stale:
             return
-        await engine.delete([_document_id(key) for key in stale], scope=self._scope)
+        await engine.delete(
+            DeleteRequest(
+                document_ids=tuple(map(_document_id, stale)),
+                scope=self._settings.scope,
+                principal=self._settings.principal,
+            )
+        )
         for key in stale:
             self._tokenizer.discard(self._texts.pop(key))
             del self._seen[key]

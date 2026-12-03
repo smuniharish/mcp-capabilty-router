@@ -74,12 +74,13 @@ pip install mcp-capability-router
 Extras add optional integrations: `langchain` for LangChain, LangGraph, and Deep
 Agents, `codemode` for the gateway's code mode, `otel` for the OpenTelemetry SDK and metrics, `redis` for
 Redis circuit storage, and `all` for every one of them, such as
-`pip install "mcp-capability-router[langchain,otel]"`. Configure resilience with `MCPRuntime(resilience=ResiliencePolicy(...))`;
+`pip install "mcp-capability-router[langchain,otel]"`. Configure resilience with `MCPRuntime(RuntimeConfig(resilience=ResiliencePolicy(...)))`;
 individual registrations can supply their own policy.
 
 Router tool spans include arguments and results by default when tracing is
 configured. These may contain sensitive data; set
-`MCPRuntime(capture_tool_content=False)` to omit them from router spans.
+`RuntimeConfig(telemetry=OpenTelemetryConfig(capture_tool_content=False))` to omit them
+from router spans.
 
 ## Quick start
 
@@ -92,7 +93,12 @@ import asyncio
 
 from fastmcp import FastMCP
 
-from mcp_capability_router import MCPRuntime, RefreshPolicy
+from mcp_capability_router import (
+    MCPRuntime,
+    RefreshPolicy,
+    RegisterServerRequest,
+    RouteToolsRequest,
+)
 
 weather = FastMCP("weather")
 
@@ -111,8 +117,14 @@ def list_alerts(region: str) -> list[str]:
 
 async def main() -> None:
     async with MCPRuntime() as runtime:
-        await runtime.register_mcp("weather", weather, refresh=RefreshPolicy(on_register=True))
-        [tool] = await runtime.route_tools("What is the forecast for Paris?", limit=1)
+        await runtime.register(
+            RegisterServerRequest(
+                server_id="weather", target=weather, refresh=RefreshPolicy(on_register=True)
+            )
+        )
+        [tool] = await runtime.route_tools(
+            RouteToolsRequest(query="What is the forecast for Paris?", limit=1)
+        )
         print(tool.capability_id)
 
         result = await tool({"city": "Paris"})
@@ -140,12 +152,15 @@ agent, and every model call receives the tools that match the latest user messag
 ```python
 from langchain.agents import create_agent
 
-from mcp_capability_router.integrations.langchain import CapabilityRoutingMiddleware
+from mcp_capability_router.integrations.langchain import (
+    CapabilityRoutingConfig,
+    CapabilityRoutingMiddleware,
+)
 
 agent = create_agent(
     "openai:gpt-5.4-mini",
     tools=[],
-    middleware=[CapabilityRoutingMiddleware(runtime, limit=5)],
+    middleware=[CapabilityRoutingMiddleware(CapabilityRoutingConfig(runtime=runtime, limit=5))],
 )
 result = await agent.ainvoke(
     {"messages": [{"role": "user", "content": "What is the forecast for Paris?"}]}
@@ -153,7 +168,7 @@ result = await agent.ainvoke(
 ```
 
 To serve the router to any MCP client, such as an IDE or a desktop assistant, run
-`runtime.as_mcp_server("gateway")` over Streamable HTTP. Continue with the
+`runtime.as_mcp_server(GatewayConfig(name="gateway"))` over Streamable HTTP. Continue with the
 [getting started guide](https://mcp-capabilty-router.readthedocs.io/en/latest/getting-started/)
 to add resilience, refresh policies, and observability.
 

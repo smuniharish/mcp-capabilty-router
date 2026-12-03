@@ -6,45 +6,52 @@ server.
 ## Calls
 
 ```python
-from mcp_capability_router import CapabilityType
+from mcp_capability_router import CapabilityType, RetrieveRequest, RouteToolsRequest
 
-tools = await runtime.retrieve("refund an invoice", type=CapabilityType.TOOL, limit=5)
-tools = await runtime.query("refund an invoice", server_id="billing", limit=5)
-routed = await runtime.route_tools("refund an invoice", limit=5)
+tools = await runtime.retrieve(
+    RetrieveRequest(query="refund an invoice", type=CapabilityType.TOOL, limit=5)
+)
+tools = await runtime.retrieve(
+    RetrieveRequest(query="refund an invoice", server_id="billing", refresh_servers=("billing",))
+)
+routed = await runtime.route_tools(RouteToolsRequest(query="refund an invoice", limit=5))
 ```
 
 - `type` and `server_id` filter candidates before ranking; use them when known.
-- `query` and `route_tools` refresh servers with `on_query_miss` when nothing
-  matches, then retrieve again.
+- `retrieve` and `route_tools` refresh servers with `on_query_miss`, and `retrieve`
+  also the servers in `refresh_servers`, when nothing matches, then retrieve again.
 - Results are best first and at most `limit` long; an empty list means no match.
 
 ## LoomRetriever, the default
 
-`LoomRetriever` ranks with a RetrievalLoom engine.
+`LoomRetriever(LoomRetrieverConfig(...))` ranks with a RetrievalLoom engine.
 
-| Need | Configuration |
+| Need | `LoomRetrieverConfig` |
 | --- | --- |
 | Deterministic, offline, no model | `LoomRetriever()`: BM25 in memory |
-| Natural-language requests, synonyms | `LoomRetriever(embedder=embedder)`: BM25 and dense, fused by RRF |
-| Best order among the matches | `reranker=...`, a RetrievalLoom `RerankerABC` such as a cross-encoder |
+| Natural-language requests, synonyms | `embedder=embedder`: BM25 and dense, fused by RRF |
+| Best order among the matches | `components=Components(reranker=...)`, a RetrievalLoom `RerankerABC` such as a cross-encoder |
 | Index kept across restarts | `resources=EngineResources(data_dir=Path(...))` |
-| Shared index across processes | `components=Components(vector_store=QdrantVectorStore(...))`, `collection=...` |
-| Other ranking methods, fusion, weights | `config=EngineConfig(...)` |
+| Shared index across processes | `components=Components(vector_store=QdrantVectorStore(...))`, `scope=Scope(...)` |
+| Other ranking methods, fusion, weights | `config=EngineConfig(...)`, per-query `execution` |
+| Access policies | `principal`, `claims` |
 
 ```python
 from qdrant_client import AsyncQdrantClient
-from retrievalloom import Components
+from retrievalloom import Components, Scope
 from retrievalloom.index.vector import QdrantVectorStore
 
-from mcp_capability_router import LoomRetriever, MCPRuntime
+from mcp_capability_router import LoomRetriever, LoomRetrieverConfig, MCPRuntime, RuntimeConfig
 
 store = QdrantVectorStore(client=AsyncQdrantClient(url="http://localhost:6333"))
 retriever = LoomRetriever(
-    embedder=my_embedder,
-    components=Components(vector_store=store),
-    collection="support_capabilities",
+    LoomRetrieverConfig(
+        embedder=my_embedder,
+        components=Components(vector_store=store),
+        scope=Scope(tenant_id="support", collection="support_capabilities"),
+    )
 )
-runtime = MCPRuntime(retriever=retriever)
+runtime = MCPRuntime(RuntimeConfig(retriever=retriever))
 ```
 
 - An embedder subclasses `Embedder` with async `embed_documents` and
@@ -52,7 +59,7 @@ runtime = MCPRuntime(retriever=retriever)
   wraps any LangChain embedding model.
 - The retriever never closes components it is given; close them after the
   runtime.
-- Give each catalog its own collection.
+- Give each catalog its own `scope` collection.
 - The engine starts on the first query, in a second or two; reuse one runtime
   per process.
 ## How BM25 ranks

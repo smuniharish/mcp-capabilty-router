@@ -3,26 +3,29 @@
 Retrieval selects the capabilities that match a request. It reads the registry only
 and never calls a server, so it is fast and safe to run before every model call.
 
-## Retrieve and query
+## Retrieve
 
 `retrieve` ranks the known capabilities and returns the best matches, best first:
 
 ```python
-from mcp_capability_router import CapabilityType
+from mcp_capability_router import CapabilityType, RetrieveRequest
 
 tools = await runtime.retrieve(
-    "create an invoice for a customer",
-    type=CapabilityType.TOOL,
-    server_id="billing",
-    limit=5,
+    RetrieveRequest(
+        query="create an invoice for a customer",
+        type=CapabilityType.TOOL,
+        server_id="billing",
+        limit=5,
+    )
 )
 ```
 
-`type` and `server_id` narrow the candidates before ranking, and `limit` bounds the
-result. `query` takes the same arguments and refreshes servers when nothing matches:
-the servers named in `refresh_servers`, and the servers whose refresh policy sets
-`on_query_miss`. See [Discovery and refresh](refresh.md#refresh-on-a-query-miss).
-`route_tools` queries tools and returns them ready to call by any
+`type` and `server_id` narrow the candidates before ranking, and `limit`, 20 by
+default, bounds the result. When nothing matches, `retrieve` refreshes the servers
+named in `refresh_servers` and the servers whose refresh policy sets
+`on_query_miss`, then ranks again. See
+[Discovery and refresh](refresh.md#refresh-on-a-query-miss).
+`route_tools(RouteToolsRequest(...))` ranks tools and returns them ready to call by any
 [agent framework](integrations.md).
 
 `where` accepts a predicate over a capability and filters before ranking. Servers
@@ -39,10 +42,13 @@ dense vectors from an embedding model, or both, fused, and optionally reranked.
 | Need | Configuration |
 | --- | --- |
 | Deterministic ranking with no model and no service | `LoomRetriever()`: BM25 in memory |
-| Natural-language requests and synonyms | `LoomRetriever(embedder=embedder)`: hybrid BM25 and dense |
-| The best order among the matches | `LoomRetriever(embedder=embedder, reranker=reranker)` |
-| An index kept across restarts | `LoomRetriever(resources=EngineResources(data_dir=...))` |
-| One index shared by every process | `LoomRetriever(components=Components(vector_store=...))` |
+| Natural-language requests and synonyms | `LoomRetrieverConfig(embedder=embedder)`: hybrid BM25 and dense |
+| The best order among the matches | `LoomRetrieverConfig(embedder=embedder, components=Components(reranker=reranker))` |
+| An index kept across restarts | `LoomRetrieverConfig(resources=EngineResources(data_dir=...))` |
+| One index shared by every process | `LoomRetrieverConfig(components=Components(vector_store=...))` |
+
+Pass the configuration as `LoomRetriever(LoomRetrieverConfig(...))`. Every field is
+listed in [Downstream customization](customization.md#retrieval-engine).
 
 The engine starts on the first query, which takes a second or two: RetrievalLoom
 inspects the host before it serves. Create one retriever per process, through one
@@ -118,7 +124,13 @@ do not use, add an embedder, or write descriptions with the words users say.
 Give the retriever an `Embedder` to combine keyword and semantic ranking:
 
 ```python
-from mcp_capability_router import Embedder, LoomRetriever, MCPRuntime
+from mcp_capability_router import (
+    Embedder,
+    LoomRetriever,
+    LoomRetrieverConfig,
+    MCPRuntime,
+    RuntimeConfig,
+)
 
 
 class ServiceEmbedder(Embedder):
@@ -130,7 +142,8 @@ class ServiceEmbedder(Embedder):
         return vector
 
 
-runtime = MCPRuntime(retriever=LoomRetriever(embedder=ServiceEmbedder()))
+retriever = LoomRetriever(LoomRetrieverConfig(embedder=ServiceEmbedder()))
+runtime = MCPRuntime(RuntimeConfig(retriever=retriever))
 ```
 
 With the `langchain` extra, `LangChainEmbedder` adapts any LangChain embedding model:
@@ -138,11 +151,11 @@ With the `langchain` extra, `LangChainEmbedder` adapts any LangChain embedding m
 ```python
 from langchain.embeddings import init_embeddings
 
-from mcp_capability_router import LoomRetriever
+from mcp_capability_router import LoomRetriever, LoomRetrieverConfig
 from mcp_capability_router.integrations.langchain import LangChainEmbedder
 
 embeddings = init_embeddings("openai:text-embedding-3-small")
-retriever = LoomRetriever(embedder=LangChainEmbedder(embeddings))
+retriever = LoomRetriever(LoomRetrieverConfig(embedder=LangChainEmbedder(embeddings)))
 ```
 
 - Each capability is embedded from its title, name, description, tags, and URI
@@ -150,18 +163,23 @@ retriever = LoomRetriever(embedder=LangChainEmbedder(embeddings))
   the query text once.
 - `fetch_limit`, 50 by default, bounds how many matches the engine returns before
   ties are broken.
-- `config` replaces the whole RetrievalLoom `EngineConfig`, including the ranking
+- `config` sets the whole RetrievalLoom `EngineConfig`, including the ranking
   methods, their fusion, and their weights.
 
 ### Reranking
 
-Give the retriever a RetrievalLoom `RerankerABC` to reorder the fused matches with
-a cross-encoder, such as RetrievalLoom's `FlashRankReranker`. The
+Give the retriever a RetrievalLoom `RerankerABC` in `Components(reranker=...)` to
+reorder the fused matches with a cross-encoder, such as RetrievalLoom's
+`FlashRankReranker`. The
 [semantic retrieval example](../examples.md#semantic-retrieval) wraps a
 sentence-transformers `CrossEncoder`, such as `BAAI/bge-reranker-v2-m3`:
 
 ```python
-retriever = LoomRetriever(embedder=embedder, reranker=reranker)
+from retrievalloom import Components
+
+retriever = LoomRetriever(
+    LoomRetrieverConfig(embedder=embedder, components=Components(reranker=reranker))
+)
 ```
 
 A reranker scores each pair of query and capability, so it is slower than the
@@ -178,8 +196,10 @@ from pathlib import Path
 from retrievalloom import EngineResources
 
 retriever = LoomRetriever(
-    embedder=embedder,
-    resources=EngineResources(data_dir=Path("var/capability-index")),
+    LoomRetrieverConfig(
+        embedder=embedder,
+        resources=EngineResources(data_dir=Path("var/capability-index")),
+    )
 )
 ```
 
@@ -188,18 +208,20 @@ server that every process of a service ranks against:
 
 ```python
 from qdrant_client import AsyncQdrantClient
-from retrievalloom import Components
+from retrievalloom import Components, Scope
 from retrievalloom.index.vector import QdrantVectorStore
 
 store = QdrantVectorStore(client=AsyncQdrantClient(url="http://localhost:6333"))
 retriever = LoomRetriever(
-    embedder=embedder,
-    components=Components(vector_store=store),
-    collection="support_capabilities",
+    LoomRetrieverConfig(
+        embedder=embedder,
+        components=Components(vector_store=store),
+        scope=Scope(tenant_id="mcp-capability-router", collection="support_capabilities"),
+    )
 )
 ```
 
-- Give each catalog its own `collection`: capability IDs identify the documents.
+- Give each catalog its own `scope` collection: capability IDs identify the documents.
 - The retriever never closes components it is given; close them after the runtime.
 - `max_documents`, 50,000 by default, bounds the indexed capabilities. When it is
   exceeded, the capabilities that queries have not seen for the longest time are
@@ -212,10 +234,15 @@ With the `langchain` extra, `VectorStoreRetriever` ranks with any LangChain
 LangChain document compressor, such as a cross-encoder or a provider reranker:
 
 ```python
-from mcp_capability_router.integrations.langchain import VectorStoreRetriever
+from mcp_capability_router.integrations.langchain import (
+    VectorStoreRetriever,
+    VectorStoreRetrieverConfig,
+)
 
-retriever = VectorStoreRetriever(embeddings, reranker=reranker, fetch_k=30)
-retriever = VectorStoreRetriever(vector_store=store)
+retriever = VectorStoreRetriever(
+    VectorStoreRetrieverConfig(embeddings=embeddings, reranker=reranker, fetch_k=30)
+)
+retriever = VectorStoreRetriever(VectorStoreRetrieverConfig(vector_store=store))
 ```
 
 `max_documents`, 50,000 by default, bounds the stored vectors as it does for `LoomRetriever`.

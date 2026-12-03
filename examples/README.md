@@ -51,7 +51,7 @@ These examples run only when their environment variable is set:
 | Example | Set | Also needs |
 | --- | --- | --- |
 | `08_semantic_retrieval.py` | `MCP_ROUTER_EXAMPLE_EMBEDDINGS`, such as `openai:text-embedding-3-small` or `sentence-transformers:BAAI/bge-m3`; optional `MCP_ROUTER_EXAMPLE_RERANKER` | The provider's package and credentials, or the `models` group |
-| `10_agent_middleware.py`, `11_deep_agent.py`, `12_agent_swarm.py`, `23_gateway_agent.py` | `MCP_ROUTER_EXAMPLE_MODEL`, such as `openai:gpt-5.4-mini` | The provider's package and credentials |
+| `10_agent_middleware.py`, `11_deep_agent.py`, `12_agent_swarm.py`, `23_gateway_agent.py` | `MCP_ROUTER_EXAMPLE_MODEL`, an OpenAI-compatible chat model such as `openai:gpt-5.4-mini` | `OPENAI_API_KEY`, optionally `OPENAI_BASE_URL` |
 | `13_postgres_registry.py` | `MCP_ROUTER_EXAMPLE_POSTGRES_DSN` | A PostgreSQL database |
 | `14_stdio_servers.py` | `MCP_ROUTER_EXAMPLE_NODE=1` | Node.js with `npx` |
 | `16_opentelemetry.py` | Optional `OTEL_EXPORTER_OTLP_ENDPOINT` | An OTLP collector; unset for in-memory output |
@@ -62,11 +62,13 @@ These examples run only when their environment variable is set:
 
 LangChain models and embeddings are created with `init_chat_model` and
 `init_embeddings`, so the provider reads its usual environment variables, such as
-`OPENAI_API_KEY` and `OPENAI_BASE_URL` for OpenAI-compatible endpoints. The
-`examples` dependency group installs `openai` and `langchain-openai`; install the
-package of any other provider you use. Any OpenAI-compatible endpoint works, such as
-Experiential Labs with `OPENAI_BASE_URL=https://api.experientiallabs.ai/v1` and the
-model `openai:gpt-5.6-luna`.
+`OPENAI_API_KEY` and `OPENAI_BASE_URL` for OpenAI-compatible endpoints. The chat
+model examples create the model's HTTP client inside the event loop and close it when
+they finish. The `examples` dependency group installs `openai` and `langchain-openai`;
+install the package of any other embedding provider you use. Any OpenAI-compatible
+endpoint works, such as Experiential Labs with
+`OPENAI_BASE_URL=https://api.experientiallabs.ai/v1` and the model
+`openai:gpt-5.6-luna`, or a LiteLLM proxy.
 
 [`retrieval_models.py`](retrieval_models.py) loads the embedding model and reranker of
 examples 08 and 18. A `sentence-transformers:` prefix loads a local or Hugging Face

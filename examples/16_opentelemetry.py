@@ -4,7 +4,7 @@ The runtime traces every MCP operation by default: one client span per
 operation, named and attributed after the OpenTelemetry semantic conventions for
 MCP. FastMCP's own spans for the same requests are suppressed, so a trace shows
 each operation once, with the MCP SDK's transport span (`MCP send ...`) inside
-it. Pass `tracing="all"` to see FastMCP's spans too, `"fastmcp"` to keep only
+it. Set `RuntimeConfig(tracing="all")` to see FastMCP's spans too, `"fastmcp"` to keep only
 FastMCP's, or `"off"` to record neither. refresh-engine's
 `OpenTelemetryMetricsSink` turns refresh metrics into OpenTelemetry instruments.
 Providers stay application-owned.
@@ -31,7 +31,15 @@ from opentelemetry.sdk.trace.export import BatchSpanProcessor, SimpleSpanProcess
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from refresh_engine.otel import OpenTelemetryMetricsSink
 
-from mcp_capability_router import MCPRuntime, RefreshPolicy
+from mcp_capability_router import (
+    CapabilityRequest,
+    ExecuteRequest,
+    MCPRuntime,
+    RefreshPolicy,
+    RegisterServerRequest,
+    RuntimeConfig,
+    ServerRequest,
+)
 
 
 def print_tree(spans: tuple[ReadableSpan, ...]) -> None:
@@ -80,14 +88,22 @@ async def main() -> None:
     # The global provider also receives the spans of FastMCP and the MCP SDK.
     trace.set_tracer_provider(tracer_provider)
 
-    runtime = MCPRuntime(
+    config = RuntimeConfig(
         metrics=OpenTelemetryMetricsSink(meter_provider.get_meter("refresh-engine")),
     )
-    async with runtime:
-        await runtime.register_mcp("crm", crm_server(), refresh=RefreshPolicy(on_register=True))
-        await runtime.connect("crm")
-        await runtime.execute("crm:tool:search_customers", {"query": "ada"})
-        await runtime.read_resource("crm:resource:crm://schema/customer")
+    async with MCPRuntime(config) as runtime:
+        await runtime.register(
+            RegisterServerRequest(
+                server_id="crm", target=crm_server(), refresh=RefreshPolicy(on_register=True)
+            )
+        )
+        await runtime.connect(ServerRequest(server_id="crm"))
+        await runtime.execute(
+            ExecuteRequest(capability_id="crm:tool:search_customers", arguments={"query": "ada"})
+        )
+        await runtime.read_resource(
+            CapabilityRequest(capability_id="crm:resource:crm://schema/customer")
+        )
 
     if exporting:
         tracer_provider.shutdown()

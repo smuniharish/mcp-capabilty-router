@@ -13,37 +13,56 @@ only what changed, and it never deletes anything after a failed discovery.
 
 ## Refresh manually
 
-`refresh_server` refreshes one server and returns the refresh-engine result.
-`refresh` refreshes every server concurrently:
+`refresh` refreshes the servers that a `RefreshServersRequest` names concurrently,
+or every registered server without a request, and returns the refresh-engine result
+of each server by server ID:
 
 ```python
-result = await runtime.refresh_server("docs")
+from mcp_capability_router import RefreshServersRequest
+
+results = await runtime.refresh(RefreshServersRequest(server_ids=("docs",)))
+result = results["docs"]
 print(result.status, result.added_count, result.modified_count, result.deleted_count)
 
 results = await runtime.refresh()
 ```
 
-`refresh_server` raises `RefreshError` when the refresh fails as a whole, for example
-because discovery failed; the error is chained to the cause and carries the failed
-result. Capabilities that could not be stored are reported in `result.errors` with
-status `PARTIAL`, without raising. `refresh` runs every refresh to completion and
-then raises an `ExceptionGroup` of the `RefreshError`s, if any.
+`refresh` runs every refresh to completion, then raises an `ExceptionGroup` with one
+`RefreshError` for each server whose refresh failed as a whole, for example because
+discovery failed. Each error is chained to its cause and carries the failed result
+in `result`. Capabilities that could not be stored are reported in `result.errors`
+with status `PARTIAL`, without raising. Handle the failures with `except*`:
+
+```python
+from mcp_capability_router import RefreshError
+
+try:
+    results = await runtime.refresh()
+except* RefreshError as group:
+    for error in group.exceptions:
+        print(error, error.result.status)
+```
+
+`correlation_id` and `metadata` on the request reach refresh-engine's events and
+results, so a refresh can be traced back to the work that asked for it.
 
 ## Refresh automatically
 
 A `RefreshPolicy` decides when a server is refreshed without being asked:
 
 ```python
-from mcp_capability_router import RefreshPolicy
+from mcp_capability_router import RefreshPolicy, RegisterServerRequest
 
 policy = RefreshPolicy(on_register=True, on_query_miss=True, interval=300)
-await runtime.register_mcp("docs", "https://docs.example.com/mcp", refresh=policy)
+await runtime.register(
+    RegisterServerRequest(server_id="docs", target="https://docs.example.com/mcp", refresh=policy)
+)
 ```
 
 | Setting | Refreshes |
 | --- | --- |
-| `on_register` | Before `register_server` returns. If this refresh fails, the registration fails. |
-| `on_query_miss` | When `query` finds no match. |
+| `on_register` | Before `register` returns. If this refresh fails, the registration fails. |
+| `on_query_miss` | When `retrieve` finds no match. |
 | `interval` | Every `interval` seconds, on a fixed schedule. |
 | `change_events` | Whenever an item arrives on a queue or an async iterable. |
 
@@ -58,12 +77,14 @@ refreshes the server and retrieves again. This finds tools that a server added s
 the last refresh, at the cost of latency on misses only:
 
 ```python
-matches = await runtime.query("merge two customer records", limit=3)
+from mcp_capability_router import RetrieveRequest
+
+matches = await runtime.retrieve(RetrieveRequest(query="merge two customer records", limit=3))
 ```
 
 To refresh specific servers on a miss without setting the policy, pass
-`refresh_servers=["crm"]` to `query`. When `server_id` is given, only that server is
-refreshed.
+`refresh_servers=("crm",)` to `RetrieveRequest`. When `server_id` is given, only
+that server is refreshed.
 
 ### Refresh on change notifications
 
@@ -81,7 +102,7 @@ from fastmcp import Client
 from fastmcp.client.messages import MessageHandler
 from mcp import types
 
-from mcp_capability_router import RefreshPolicy
+from mcp_capability_router import RefreshPolicy, RegisterServerRequest
 
 
 class CatalogChanges(MessageHandler):
@@ -105,8 +126,12 @@ class CatalogChanges(MessageHandler):
 
 changes: asyncio.Queue[object] = asyncio.Queue()
 client = Client("https://plugins.example.com/mcp", message_handler=CatalogChanges(changes))
-await runtime.register_mcp(
-    "plugins", client, refresh=RefreshPolicy(on_register=True, change_events=changes)
+await runtime.register(
+    RegisterServerRequest(
+        server_id="plugins",
+        target=client,
+        refresh=RefreshPolicy(on_register=True, change_events=changes),
+    )
 )
 ```
 
@@ -116,14 +141,19 @@ The same queue can receive events from elsewhere, such as a deployment webhook.
 ## Refresh part of a server
 
 Refresh specific capabilities by ID, or select them with a refresh-engine selector.
-Capabilities expose their `type` and `tags` to selectors:
+Capability IDs are grouped by the server they belong to, and each of those servers
+refreshes only its own. Capabilities expose their `type` and `tags` to selectors:
 
 ```python
 from refresh_engine import TagSelector
 
-await runtime.refresh_server("crm", resource_ids=["crm:tool:search_customers"])
-await runtime.refresh_server("crm", selector=TagSelector("tool", key="type"))
-await runtime.refresh_server("crm", selector=TagSelector("billing"))
+from mcp_capability_router import RefreshServersRequest
+
+await runtime.refresh(RefreshServersRequest(resource_ids=frozenset({"crm:tool:search_customers"})))
+await runtime.refresh(
+    RefreshServersRequest(server_ids=("crm",), selector=TagSelector("tool", key="type"))
+)
+await runtime.refresh(RefreshServersRequest(server_ids=("crm",), selector=TagSelector("billing")))
 ```
 
 ## Refresh modes
@@ -135,7 +165,7 @@ await runtime.refresh_server("crm", selector=TagSelector("billing"))
 | `DEPENDENCY_AWARE` | The incremental changes, plus every capability that transitively depends on one. |
 | `TARGETED` | Only the given IDs or selector, whether they changed or not. Used automatically when they are given. |
 
-Pass a mode to `refresh_server` or `refresh`, or set `RefreshPolicy.mode` for
+Set `RefreshServersRequest.mode` for a manual refresh, or set `RefreshPolicy.mode` for
 automatic refreshes, which cannot be targeted.
 
 ## Tune the refresh engine
@@ -152,18 +182,18 @@ the runtime unsubscribes its handlers on close without shutting down the publish
 
 By default, each registration keeps fingerprints in memory. Its first refresh
 stores every capability that the server offers, and removes the
-capabilities of that server that an earlier registration stored and the server no
-longer offers. Later refreshes write only what changed.
+capabilities of that server that an earlier registration stored and the server does
+not offer anymore. Later refreshes write only what changed.
 
 With the default in-memory registry, a new process starts empty. To keep capabilities
 across restarts, or to share them between processes, use a durable registry; see
 [Extending the router](extending.md#registries). Let one process refresh each server
-of a shared registry, and keep in mind that `unregister_server` removes the server's
+of a shared registry, and keep in mind that `unregister` removes the server's
 capabilities for every process that shares the registry. When other processes may
 change a server's capabilities, schedule `RefreshMode.FULL` refreshes to restore them.
 
 Supply `RefreshPolicy(state_store=store)` to keep fingerprints across restarts, or
-`MCPRuntime(state_store_factory=factory)` to create a store per server. The factory
+`RuntimeConfig(state_store_factory=factory)` to create a store per server. The factory
 takes the server ID and returns a refresh-engine `StateStore`, directly or
 awaitably. A policy's explicit store takes precedence over the factory.
 Partition state by server; do not share an unpartitioned store across unrelated

@@ -29,13 +29,19 @@ from redis.asyncio import Redis
 
 from mcp_capability_router import (
     CircuitOpenError,
+    ExecuteRequest,
     FastMCPAdapter,
+    FastMCPConfig,
     MCPRuntime,
     RefreshPolicy,
+    RegisterServerRequest,
     ResiliencePolicy,
     ResultCacheStore,
+    RuntimeConfig,
+    ServerRequest,
     ServerUnavailableError,
     ToolResultCache,
+    ToolResultCacheConfig,
 )
 
 NAMESPACE = "mcp-capability-router-example:"
@@ -71,7 +77,7 @@ class CountingAdapter(FastMCPAdapter):
     """Counts the tool calls that reach the server, and fails them while it is down."""
 
     def __init__(self, name: str) -> None:
-        super().__init__(crm_server())
+        super().__init__(FastMCPConfig(target=crm_server()))
         self.name = name
         self.down = False
 
@@ -105,8 +111,10 @@ async def main() -> None:
         resources.push_async_callback(repository.redis.aclose)
         breakers = AsyncCircuitBreakerFactory(default_threshold=2, default_ttl=60, uow=unit)
         runtime = MCPRuntime(
-            resilience=ResiliencePolicy(circuit_breaker=breakers),
-            interceptors=[ToolResultCache(ttl=60, store=cache)],
+            RuntimeConfig(
+                resilience=ResiliencePolicy(circuit_breaker=breakers),
+                interceptors=[ToolResultCache(ToolResultCacheConfig(ttl=60, store=cache))],
+            )
         )
         return runtime, adapter
 
@@ -117,23 +125,36 @@ async def main() -> None:
         await resources.enter_async_context(first)
         await resources.enter_async_context(second)
         policy = RefreshPolicy(on_register=True)
-        await first.register_server("crm", lambda: first_crm, refresh=policy)
-        await second.register_server("crm", lambda: second_crm, refresh=policy)
+        for runtime, adapter in ((first, first_crm), (second, second_crm)):
+            await runtime.register(
+                RegisterServerRequest(
+                    server_id="crm", adapter_factory=lambda adapter=adapter: adapter, refresh=policy
+                )
+            )
 
         print("a read-only result is cached once for every process:")
         for runtime in (first, second):
-            result = await runtime.execute("crm:tool:search_customers", {"query": "acme"})
+            result = await runtime.execute(
+                ExecuteRequest(
+                    capability_id="crm:tool:search_customers", arguments={"query": "acme"}
+                )
+            )
             print(f"  -> {result.data[0]['name']}")
 
         print("\na failing server opens the circuit for every process:")
         first_crm.down = True
-        arguments = {"customer_id": "c-001", "email": "ada@example.com"}
+        update = ExecuteRequest(
+            capability_id="crm:tool:update_customer_email",
+            arguments={"customer_id": "c-001", "email": "ada@example.com"},
+        )
         for runtime in (first, first, second):
             try:
-                await runtime.execute("crm:tool:update_customer_email", arguments)
+                await runtime.execute(update)
             except (ServerUnavailableError, CircuitOpenError) as error:
                 print(f"  {type(error).__name__}: {error}")
-        print(f"health in the second process: {await second.health('crm')}")
+        print(
+            f"health in the second process: {await second.health(ServerRequest(server_id='crm'))}"
+        )
 
         await reset()
 

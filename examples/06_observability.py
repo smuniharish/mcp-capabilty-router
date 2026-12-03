@@ -15,7 +15,15 @@ from common import billing_server, crm_server
 from prometheus_client import CollectorRegistry, Counter, Histogram, generate_latest
 from refresh_engine import InMemoryMetrics, MetricsSink
 
-from mcp_capability_router import MCPRuntime, RefreshPolicy, ToolExecutionError
+from mcp_capability_router import (
+    CapabilityRequest,
+    ExecuteRequest,
+    MCPRuntime,
+    RefreshPolicy,
+    RegisterServerRequest,
+    RuntimeConfig,
+    ToolExecutionError,
+)
 
 
 class PrometheusSink(MetricsSink):
@@ -73,15 +81,25 @@ class Fanout(MetricsSink):
 async def main() -> None:
     memory = InMemoryMetrics()
     prometheus = CollectorRegistry()
-    async with MCPRuntime(metrics=Fanout(memory, PrometheusSink(prometheus))) as runtime:
+    config = RuntimeConfig(metrics=Fanout(memory, PrometheusSink(prometheus)))
+    async with MCPRuntime(config) as runtime:
         policy = RefreshPolicy(on_register=True)
-        await runtime.register_mcp("crm", crm_server(), refresh=policy)
-        await runtime.register_mcp("billing", billing_server(), refresh=policy)
-        await runtime.execute("crm:tool:search_customers", {"query": "acme"})
-        await runtime.read_resource("billing:resource:billing://policies/refunds")
+        for server_id, server in (("crm", crm_server()), ("billing", billing_server())):
+            await runtime.register(
+                RegisterServerRequest(server_id=server_id, target=server, refresh=policy)
+            )
+        await runtime.execute(
+            ExecuteRequest(capability_id="crm:tool:search_customers", arguments={"query": "acme"})
+        )
+        await runtime.read_resource(
+            CapabilityRequest(capability_id="billing:resource:billing://policies/refunds")
+        )
         with contextlib.suppress(ToolExecutionError):
             await runtime.execute(
-                "billing:tool:issue_refund", {"invoice_id": "inv-2", "amount": 10}
+                ExecuteRequest(
+                    capability_id="billing:tool:issue_refund",
+                    arguments={"invoice_id": "inv-2", "amount": 10},
+                )
             )
 
     counters, _ = memory.snapshot()

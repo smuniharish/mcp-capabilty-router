@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from .inputs import ExecuteRequest
+
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
@@ -25,7 +27,7 @@ class RoutedTool:
 
     Example:
         ```python
-        for tool in await runtime.route_tools("read a file", limit=5):
+        for tool in await runtime.route_tools(RouteToolsRequest(query="read a file")):
             print(tool.name, tool.input_schema)
         result = await tool({"path": "README.md"})
         ```
@@ -78,4 +80,6 @@ class RoutedTool:
                 `ToolExecutionError` when the tool reports an error.
             RuntimeClosedError: If the runtime is closed.
         """
-        return await self.runtime.execute(self.capability_id, arguments)
+        return await self.runtime.execute(
+            ExecuteRequest(capability_id=self.capability_id, arguments=arguments or {})
+        )

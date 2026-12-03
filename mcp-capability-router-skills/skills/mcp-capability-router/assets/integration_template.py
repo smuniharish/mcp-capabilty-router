@@ -31,11 +31,16 @@ from tenacity import (
 
 from mcp_capability_router import (
     AuthorizationError,
+    ExecuteRequest,
     MCPRuntime,
     Operation,
     OperationContext,
     RefreshPolicy,
+    RegisterServerRequest,
     ResiliencePolicy,
+    RouteToolsRequest,
+    RuntimeConfig,
+    ServerRequest,
     Tool,
     is_retryable,
 )
@@ -96,7 +101,7 @@ async def enforce_write_policy(
 @asynccontextmanager
 async def open_runtime(metrics: InMemoryMetrics) -> AsyncGenerator[MCPRuntime, None]:
     """Create a runtime with production settings, and register its servers."""
-    runtime = MCPRuntime(
+    config = RuntimeConfig(
         max_concurrency=32,
         resilience=ResiliencePolicy(
             operation_timeout=30,
@@ -111,11 +116,14 @@ async def open_runtime(metrics: InMemoryMetrics) -> AsyncGenerator[MCPRuntime, N
         # Adapt: use a sink that exports to the monitoring system.
         metrics=metrics,
     )
+    runtime = MCPRuntime(config)
     async with runtime:
         # Adapt: register each real server under a stable ID, with its URL or
         # transport and credentials, and a refresh policy that suits it.
         policy = RefreshPolicy(on_register=True, on_query_miss=True, interval=900)
-        await runtime.register_mcp("helpdesk", demo_server(), refresh=policy)
+        await runtime.register(
+            RegisterServerRequest(server_id="helpdesk", target=demo_server(), refresh=policy)
+        )
         yield runtime
 
 
@@ -124,16 +132,20 @@ def build_agent(runtime: MCPRuntime, model: BaseChatModel | str) -> Any:
 
     Needs the `langchain` extra. Invoke the agent with `await agent.ainvoke(...)`;
     the middleware is asynchronous. Adapt: for another framework, show it the
-    tools of `await runtime.route_tools(request)` instead.
+    tools of `await runtime.route_tools(RouteToolsRequest(query=...))` instead.
     """
     from langchain.agents import create_agent
 
-    from mcp_capability_router.integrations.langchain import CapabilityRoutingMiddleware
+    from mcp_capability_router.integrations.langchain import (
+        CapabilityRoutingConfig,
+        CapabilityRoutingMiddleware,
+    )
 
+    routing = CapabilityRoutingMiddleware(CapabilityRoutingConfig(runtime=runtime, limit=5))
     return create_agent(
         model,
         tools=[],
-        middleware=[CapabilityRoutingMiddleware(runtime, limit=5)],
+        middleware=[routing],
         # Adapt: describe the assistant's job.
         system_prompt="You are a support assistant. Use the tools to answer.",
     )
@@ -143,15 +155,21 @@ async def main() -> None:
     """Route one request, try a forbidden tool, and report health and metrics."""
     metrics = InMemoryMetrics()
     async with open_runtime(metrics) as runtime:
-        [tool] = await runtime.route_tools("search tickets about the VPN", limit=1)
+        request = RouteToolsRequest(query="search tickets about the VPN", limit=1)
+        [tool] = await runtime.route_tools(request)
         result = await tool({"text": "VPN"})
         print(f"{tool.name}: {result.data}")
         try:
-            await runtime.execute("helpdesk:tool:delete_ticket", {"ticket_id": "T-2"})
+            await runtime.execute(
+                ExecuteRequest(
+                    capability_id="helpdesk:tool:delete_ticket", arguments={"ticket_id": "T-2"}
+                )
+            )
         except AuthorizationError as error:
             print(f"rejected: {error}")
         for server_id in runtime.servers:
-            print(f"health of {server_id}: {await runtime.health(server_id)}")
+            health = await runtime.health(ServerRequest(server_id=server_id))
+            print(f"health of {server_id}: {health}")
     counters, _ = metrics.snapshot()
     calls = sum(
         value

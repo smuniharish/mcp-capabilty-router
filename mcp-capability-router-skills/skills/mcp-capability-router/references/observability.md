@@ -4,7 +4,7 @@
 
 Pass a refresh-engine `MetricsSink` subclass with async
 `increment(name, value=1, attributes=None, /)` and
-`observe(name, value, attributes=None, /)`, as `MCPRuntime(metrics=...)`.
+`observe(name, value, attributes=None, /)`, as `RuntimeConfig(metrics=...)`.
 `refresh_engine.InMemoryMetrics` works for tests; bridge to Prometheus or
 OpenTelemetry with `refresh_engine.otel.OpenTelemetryMetricsSink`.
 
@@ -43,27 +43,30 @@ logs.
 
 ## Health
 
-`await runtime.health(server_id)` returns `HealthState.HEALTHY`, `DEGRADED`,
-`RECOVERING`, or `UNHEALTHY`, the worst among the server's circuits, without calling
-the server. Use it in readiness checks:
+`await runtime.health(ServerRequest(server_id=...))` returns `HealthState.HEALTHY`,
+`DEGRADED`, `RECOVERING`, or `UNHEALTHY`, the worst among the server's circuits,
+without calling the server. Use it in readiness checks:
 
 ```python
-states = {server: str(await runtime.health(server)) for server in runtime.servers}
+states = {
+    server: str(await runtime.health(ServerRequest(server_id=server))) for server in runtime.servers
+}
 ```
 
 ## Tracing
 
 The runtime traces every server operation by default through the OpenTelemetry API;
 spans appear once the application configures an SDK (the `otel` extra installs it)
-globally or passes `MCPRuntime(tracer_provider=...)`. Each operation records one
-client span, such as `tools/call search_docs`, with scope `mcp_capability_router`.
-Tool arguments and results are recorded as JSON in `gen_ai.tool.call.arguments`
-and `gen_ai.tool.call.result` by default, including potentially sensitive data.
-Use `MCPRuntime(capture_tool_content=False)` to omit them from router spans.
-This does not control FastMCP, remote servers, other instrumentation, or exception
-messages. Prompt arguments and resource contents are not captured by the router.
+globally or passes `RuntimeConfig(telemetry=OpenTelemetryConfig(tracer_provider=...))`.
+Each operation records one client span, such as `tools/call search_docs`, with scope
+`mcp_capability_router`. Tool arguments and results are recorded as JSON in
+`gen_ai.tool.call.arguments` and `gen_ai.tool.call.result` by default, including
+potentially sensitive data. Use `OpenTelemetryConfig(capture_tool_content=False)` to
+omit them from router spans. This does not control FastMCP, remote servers, other
+instrumentation, or exception messages. Prompt arguments and resource contents are
+not captured by the router.
 
-`MCPRuntime(tracing=...)` chooses the spans, so each call appears once:
+`RuntimeConfig(tracing=...)` chooses the spans, so each call appears once:
 
 - `"router"` (default): router spans; FastMCP's spans within them are suppressed.
 - `"fastmcp"`: FastMCP's spans only.
@@ -72,8 +75,9 @@ messages. Prompt arguments and resource contents are not captured by the router.
 
 The trace context reaches servers in every mode. The MCP SDK's `MCP send ...`
 transport spans (scope `mcp-python-sdk`) remain; filter them by scope in the
-collector. Pass an `OpenTelemetryInterceptor` among `interceptors` to choose the
-tracer or its position; the runtime then adds none and the explicit interceptor's
-own `capture_tool_content` setting applies. LangChain tracing records
+collector. Pass an `OpenTelemetryInterceptor(OpenTelemetryConfig(...))` from
+`mcp_capability_router.otel` among `interceptors` to choose the tracer or its
+position; the runtime then adds none and the explicit interceptor's own
+`capture_tool_content` setting applies. LangChain tracing records
 routed tool calls like any tool call. Configure and shut down providers in the
 application.

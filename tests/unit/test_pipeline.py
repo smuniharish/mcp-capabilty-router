@@ -8,40 +8,42 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from aiolimiter import AsyncLimiter
 from purgatory import AsyncCircuitBreakerFactory
+from pydantic import ValidationError
 from refresh_engine import InMemoryMetrics
 from tenacity import AsyncRetrying, retry_if_exception, stop_after_attempt
 
 from mcp_capability_router import (
     CallNext,
     CircuitOpenError,
-    ConfigurationError,
     HealthState,
     Interceptor,
     Operation,
     OperationContext,
     RateLimitError,
     ResiliencePolicy,
+    RuntimeConfig,
     ServerConnectionError,
     ToolExecutionError,
     is_retryable,
 )
 from mcp_capability_router._internal.pipeline import OperationPipeline
+from mcp_capability_router.otel import OpenTelemetryInterceptor
 from tests.support import tool
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
-_PIPELINE_OPTIONS = {"max_concurrency", "interceptors", "metrics_sink"}
+_RUNTIME_OPTIONS = {"max_concurrency", "interceptors", "metrics", "tracing"}
 
 
 def make_pipeline(**overrides: Any) -> OperationPipeline:
-    """Build a pipeline with server `s`; other keywords configure its policy."""
-    options: dict[str, Any] = {"max_concurrency": 4, "interceptors": (), "metrics_sink": None}
-    options.update({key: value for key, value in overrides.items() if key in _PIPELINE_OPTIONS})
+    """Build an untraced pipeline with server `s`; other keywords configure its policy."""
+    options: dict[str, Any] = {"max_concurrency": 4, "tracing": "off"}
+    options.update({key: value for key, value in overrides.items() if key in _RUNTIME_OPTIONS})
     policy = ResiliencePolicy(
-        **{key: value for key, value in overrides.items() if key not in _PIPELINE_OPTIONS}
+        **{key: value for key, value in overrides.items() if key not in _RUNTIME_OPTIONS}
     )
-    pipeline = OperationPipeline(policy=policy, **options)
+    pipeline = OperationPipeline(RuntimeConfig(resilience=policy, **options))
     pipeline.add_server("s", None)
     return pipeline
 
@@ -81,13 +83,15 @@ def retrying(attempts: int = 3, *, reraise: bool = True) -> AsyncRetrying:
     [
         ({"max_concurrency": 0}, "max_concurrency"),
         ({"max_concurrency": True}, "max_concurrency"),
-        ({"interceptors": [42]}, "neither an Interceptor nor an async function"),
+        ({"interceptors": [42]}, "interceptors"),
         ({"interceptors": [lambda context, call_next: None]}, "async function"),
+        ({"resilience": object()}, "resilience"),
+        ({"metrics": object()}, "metrics"),
     ],
 )
 def test_invalid_configuration_is_rejected(overrides: dict[str, Any], message: str) -> None:
-    with pytest.raises(ConfigurationError, match=message):
-        make_pipeline(**overrides)
+    with pytest.raises(ValidationError, match=message):
+        RuntimeConfig(**overrides)
 
 
 @pytest.mark.parametrize(
@@ -96,35 +100,43 @@ def test_invalid_configuration_is_rejected(overrides: dict[str, Any], message: s
         ({"operation_timeout": 0}, "operation_timeout"),
         ({"operation_timeout": True}, "operation_timeout"),
         ({"operation_timeout": float("inf")}, "operation_timeout"),
-        ({"retry": object()}, "tenacity.AsyncRetrying"),
+        ({"retry": object()}, "AsyncRetrying"),
         ({"retry_unsafe_tools": 1}, "retry_unsafe_tools"),
-        ({"rate_limiter": object()}, "aiolimiter.AsyncLimiter"),
-        ({"circuit_breaker": object()}, "purgatory.AsyncCircuitBreakerFactory"),
+        ({"rate_limiter": object()}, "AsyncLimiter"),
+        ({"circuit_breaker": object()}, "AsyncCircuitBreakerFactory"),
         ({"max_concurrency": 0}, "max_concurrency"),
         ({"max_concurrency": True}, "max_concurrency"),
     ],
 )
 def test_invalid_policies_are_rejected(options: dict[str, Any], message: str) -> None:
-    with pytest.raises(ConfigurationError, match=message):
+    with pytest.raises(ValidationError, match=message):
         ResiliencePolicy(**options)
 
 
-def test_policies_must_be_resilience_policies() -> None:
-    with pytest.raises(ConfigurationError, match="ResiliencePolicy"):
-        OperationPipeline(
-            max_concurrency=1,
-            policy=object(),  # type: ignore[arg-type]
-            interceptors=(),
-            metrics_sink=None,
-        )
-    pipeline = make_pipeline()
-    with pytest.raises(ConfigurationError, match="ResiliencePolicy"):
-        pipeline.add_server("t", object())  # type: ignore[arg-type]
+@pytest.mark.parametrize(
+    ("tracing", "traced"),
+    [("router", True), ("all", True), ("fastmcp", False), ("off", False)],
+)
+def test_the_tracing_mode_leads_the_interceptors(tracing: Any, traced: bool) -> None:
+    async def own(ctx: OperationContext, call_next: CallNext) -> Any:
+        return await call_next()
+
+    pipeline = OperationPipeline(RuntimeConfig(tracing=tracing, interceptors=[own]))
+    chain = pipeline._interceptors
+    assert isinstance(chain[0], OpenTelemetryInterceptor) is traced
+    assert chain[-1] is own
+    assert len(chain) == 1 + traced
+
+
+def test_an_explicit_tracing_interceptor_is_not_doubled() -> None:
+    explicit = OpenTelemetryInterceptor()
+    pipeline = OperationPipeline(RuntimeConfig(interceptors=[explicit]))
+    assert pipeline._interceptors == (explicit,)
 
 
 async def test_records_success_and_failure_metrics() -> None:
     metrics = InMemoryMetrics()
-    pipeline = make_pipeline(metrics_sink=metrics)
+    pipeline = make_pipeline(metrics=metrics)
     assert await pipeline.run(context(), ok) == "ok"
     with pytest.raises(ValueError, match="boom"):
         await pipeline.run(context(), raising(ValueError("boom")))
@@ -139,7 +151,7 @@ async def test_circuit_opens_after_repeated_server_failures(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     metrics = InMemoryMetrics()
-    pipeline = make_pipeline(metrics_sink=metrics)
+    pipeline = make_pipeline(metrics=metrics)
     with caplog.at_level(logging.WARNING, logger="mcp_capability_router"):
         for _ in range(5):
             with pytest.raises(ServerConnectionError):
@@ -256,7 +268,7 @@ async def test_retries_are_counted_and_errors_are_always_re_raised() -> None:
             raise ServerConnectionError("transient")
         return "ok"
 
-    pipeline = make_pipeline(retry=retrying(3, reraise=False), metrics_sink=metrics)
+    pipeline = make_pipeline(retry=retrying(3, reraise=False), metrics=metrics)
     assert await pipeline.run(context(), flaky) == "ok"
     counters, _ = metrics.snapshot()
     assert counters["mcp_capability_router.retries{operation=call_tool,server_id=s}"] == 2
@@ -307,7 +319,7 @@ async def test_timeouts_apply_per_attempt_and_explain_themselves() -> None:
 
 async def test_cancellation_is_recorded_and_propagated() -> None:
     metrics = InMemoryMetrics()
-    pipeline = make_pipeline(metrics_sink=metrics)
+    pipeline = make_pipeline(metrics=metrics)
     started = asyncio.Event()
 
     async def wait_forever() -> None:
@@ -384,7 +396,7 @@ async def test_breaker_factories_are_initialized_once_while_in_use() -> None:
 
 async def test_unknown_circuit_states_are_reported_verbatim() -> None:
     metrics = InMemoryMetrics()
-    pipeline = make_pipeline(metrics_sink=metrics)
+    pipeline = make_pipeline(metrics=metrics)
     pipeline._on_circuit_event("s:call_tool", "failed", SimpleNamespace())
     pipeline._on_circuit_event("s:call_tool", "state_changed", SimpleNamespace(state="odd"))
     pipeline._on_circuit_event("other:call_tool", "state_changed", SimpleNamespace(state="odd"))
@@ -456,10 +468,7 @@ async def test_per_server_concurrency_is_bounded() -> None:
         name: OperationContext(server_id=name, operation=Operation.DISCOVER) for name in active
     }
     wide = OperationPipeline(
-        max_concurrency=10,
-        policy=ResiliencePolicy(max_concurrency=2),
-        interceptors=(),
-        metrics_sink=None,
+        RuntimeConfig(max_concurrency=10, resilience=ResiliencePolicy(max_concurrency=2))
     )
     wide.add_server("s", None)
     wide.add_server("t", ResiliencePolicy())

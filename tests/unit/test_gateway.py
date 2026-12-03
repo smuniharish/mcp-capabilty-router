@@ -13,20 +13,27 @@ from fastmcp.server.transforms import Namespace
 from fastmcp.utilities.types import Image
 from mcp import types
 from mcp.shared.exceptions import MCPError
+from pydantic import ValidationError
 
 from mcp_capability_router import (
     ConfigurationError,
+    GatewayConfig,
     MCPRuntime,
     RefreshPolicy,
+    RegisterServerRequest,
     RouterProvider,
+    RouterSearchConfig,
     RouterSearchTransform,
     RuntimeClosedError,
+    ServerRequest,
 )
 from mcp_capability_router.gateway import _describe
 from tests.support import FakeAdapter, demo_server, mcp_prompt, mcp_resource, mcp_tool
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
+
+CATALOG = GatewayConfig(mode="catalog")
 
 
 def files_server() -> FastMCP:
@@ -64,15 +71,20 @@ def weather_server() -> FastMCP:
 async def runtime() -> AsyncIterator[MCPRuntime]:
     async with MCPRuntime() as instance:
         policy = RefreshPolicy(on_register=True)
-        await instance.register_mcp("demo", demo_server(), refresh=policy)
-        await instance.register_mcp("files", files_server(), refresh=policy)
-        await instance.register_mcp("weather", weather_server(), refresh=policy)
+        for server_id, server in (
+            ("demo", demo_server()),
+            ("files", files_server()),
+            ("weather", weather_server()),
+        ):
+            await instance.register(
+                RegisterServerRequest(server_id=server_id, target=server, refresh=policy)
+            )
         yield instance
 
 
 class TestCatalogMode:
     async def test_lists_every_capability(self, runtime: MCPRuntime) -> None:
-        async with Client(runtime.as_mcp_server(mode="catalog")) as client:
+        async with Client(runtime.as_mcp_server(CATALOG)) as client:
             tools = {tool.name: tool for tool in await client.list_tools()}
             assert list(tools) == [
                 "demo_add",
@@ -105,7 +117,7 @@ class TestCatalogMode:
             assert [a.required for a in prompts[0].arguments] == [True, False]
 
     async def test_calls_tools_through_the_runtime(self, runtime: MCPRuntime) -> None:
-        async with Client(runtime.as_mcp_server(mode="catalog")) as client:
+        async with Client(runtime.as_mcp_server(CATALOG)) as client:
             result = await client.call_tool("demo_add", {"a": 2, "b": 40})
             assert (result.data, result.structured_content) == (42, {"result": 42})
             result = await client.call_tool("weather_radar", {"city": "Oslo"})
@@ -123,7 +135,7 @@ class TestCatalogMode:
                 await client.call_tool("demo_missing", {})
 
     async def test_reads_resources_and_renders_prompts(self, runtime: MCPRuntime) -> None:
-        async with Client(runtime.as_mcp_server(mode="catalog")) as client:
+        async with Client(runtime.as_mcp_server(CATALOG)) as client:
             [text] = await client.read_resource("resource://notes/readme")
             assert isinstance(text, types.TextResourceContents)
             assert (text.text, text.mime_type) == ("# Hello", "text/markdown")
@@ -141,8 +153,8 @@ class TestCatalogMode:
                 await client.get_prompt("demo_summarize", {})
 
     async def test_follows_the_registry(self, runtime: MCPRuntime) -> None:
-        async with Client(runtime.as_mcp_server(mode="catalog")) as client:
-            await runtime.unregister_server("weather")
+        async with Client(runtime.as_mcp_server(CATALOG)) as client:
+            await runtime.unregister(ServerRequest(server_id="weather"))
             names = [tool.name for tool in await client.list_tools()]
             assert "weather_get_forecast" not in names
             with pytest.raises(ToolError, match="Unknown tool"):
@@ -157,10 +169,14 @@ class TestOtherAdapters:
             prompts=[mcp_prompt("greet", arguments=[types.PromptArgument(name="who")])],
         )
         async with MCPRuntime() as runtime:
-            await runtime.register_server(
-                "fake", lambda: adapter, refresh=RefreshPolicy(on_register=True)
+            await runtime.register(
+                RegisterServerRequest(
+                    server_id="fake",
+                    adapter_factory=lambda: adapter,
+                    refresh=RefreshPolicy(on_register=True),
+                )
             )
-            async with Client(runtime.as_mcp_server(mode="catalog")) as client:
+            async with Client(runtime.as_mcp_server(CATALOG)) as client:
                 result = await client.call_tool("fake_echo", {"x": 1})
                 assert result.content[0].text == '{"tool":"echo","arguments":{"x":1}}'  # type: ignore[union-attr]
                 [contents] = await client.read_resource("memo://a")
@@ -183,10 +199,14 @@ class TestOtherAdapters:
 
         adapter = Listing(resources=[mcp_resource("memo://a", "a", mime_type="text/x-memo")])
         async with MCPRuntime() as runtime:
-            await runtime.register_server(
-                "fake", lambda: adapter, refresh=RefreshPolicy(on_register=True)
+            await runtime.register(
+                RegisterServerRequest(
+                    server_id="fake",
+                    adapter_factory=lambda: adapter,
+                    refresh=RefreshPolicy(on_register=True),
+                )
             )
-            async with Client(runtime.as_mcp_server(mode="catalog")) as client:
+            async with Client(runtime.as_mcp_server(CATALOG)) as client:
                 text, blob, plain = await client.read_resource("memo://a")
                 assert isinstance(text, types.TextResourceContents)
                 assert (text.text, text.mime_type) == ("text", "text/csv")
@@ -200,9 +220,17 @@ class TestOtherAdapters:
         second = FakeAdapter(resources=[mcp_resource("memo://shared", "second")])
         async with MCPRuntime() as runtime:
             policy = RefreshPolicy(on_register=True)
-            await runtime.register_server("b_first", lambda: first, refresh=policy)
-            await runtime.register_server("a_second", lambda: second, refresh=policy)
-            async with Client(runtime.as_mcp_server(mode="catalog")) as client:
+            await runtime.register(
+                RegisterServerRequest(
+                    server_id="b_first", adapter_factory=lambda: first, refresh=policy
+                )
+            )
+            await runtime.register(
+                RegisterServerRequest(
+                    server_id="a_second", adapter_factory=lambda: second, refresh=policy
+                )
+            )
+            async with Client(runtime.as_mcp_server(CATALOG)) as client:
                 [listed] = await client.list_resources()
                 assert listed.name == "first"
                 await client.read_resource("memo://shared")
@@ -212,20 +240,28 @@ class TestOtherAdapters:
     async def test_ambiguous_tool_names_are_unknown(self) -> None:
         async with MCPRuntime() as runtime:
             policy = RefreshPolicy(on_register=True)
-            await runtime.register_server(
-                "a", lambda: FakeAdapter(tools=[mcp_tool("b_c")]), refresh=policy
+            await runtime.register(
+                RegisterServerRequest(
+                    server_id="a",
+                    adapter_factory=lambda: FakeAdapter(tools=[mcp_tool("b_c")]),
+                    refresh=policy,
+                )
             )
-            await runtime.register_server(
-                "a_b", lambda: FakeAdapter(tools=[mcp_tool("c")]), refresh=policy
+            await runtime.register(
+                RegisterServerRequest(
+                    server_id="a_b",
+                    adapter_factory=lambda: FakeAdapter(tools=[mcp_tool("c")]),
+                    refresh=policy,
+                )
             )
-            async with Client(runtime.as_mcp_server(mode="catalog")) as client:
+            async with Client(runtime.as_mcp_server(CATALOG)) as client:
                 with pytest.raises(ToolError, match="Unknown tool"):
                     await client.call_tool("a_b_c", {})
 
 
 class TestSearchMode:
     async def test_finds_and_calls_tools(self, runtime: MCPRuntime) -> None:
-        async with Client(runtime.as_mcp_server(max_results=2)) as client:
+        async with Client(runtime.as_mcp_server(GatewayConfig(max_results=2))) as client:
             names = [tool.name for tool in await client.list_tools()]
             assert names == ["search_tools", "call_tool"]
             found = await client.call_tool("search_tools", {"query": "read a text file"})
@@ -247,9 +283,13 @@ class TestSearchMode:
             assert found.structured_content == {"result": []}
 
     async def test_transform_accepts_search_options(self, runtime: MCPRuntime) -> None:
-        transform = RouterSearchTransform(
-            runtime, max_results=1, search_tool_name="find", always_visible=["demo_add"]
+        config = RouterSearchConfig(
+            runtime=runtime,
+            max_results=1,
+            search_options={"search_tool_name": "find", "always_visible": ["demo_add"]},
         )
+        transform = RouterSearchTransform(config)
+        assert transform.config is config
         server = FastMCP("custom", providers=[RouterProvider(runtime)], transforms=[transform])
         async with Client(server) as client:
             names = [tool.name for tool in await client.list_tools()]
@@ -272,10 +312,10 @@ class TestCodeMode:
             lambda name, *args: None if name == "pydantic_monty" else find_spec(name, *args),
         )
         with pytest.raises(ConfigurationError, match=r"mcp-capability-router\[codemode\]"):
-            runtime.as_mcp_server(mode="code")
+            runtime.as_mcp_server(GatewayConfig(mode="code"))
 
     async def test_runs_code_that_calls_tools(self, runtime: MCPRuntime) -> None:
-        async with Client(runtime.as_mcp_server(mode="code")) as client:
+        async with Client(runtime.as_mcp_server(GatewayConfig(mode="code"))) as client:
             names = [tool.name for tool in await client.list_tools()]
             assert names == ["search", "get_schema", "execute"]
             found = await client.call_tool("search", {"query": "weather forecast"})
@@ -295,11 +335,15 @@ class TestServerOptions:
             return "pong"
 
         server = runtime.as_mcp_server(
-            "gateway",
-            mode="catalog",
-            instructions="Use the tools.",
-            transforms=[Namespace("gw")],
-            providers=[extra.providers[0]],
+            GatewayConfig(
+                name="gateway",
+                mode="catalog",
+                server_options={
+                    "instructions": "Use the tools.",
+                    "transforms": [Namespace("gw")],
+                    "providers": [extra.providers[0]],
+                },
+            )
         )
         assert server.name == "gateway"
         assert server.instructions == "Use the tools."
@@ -313,23 +357,73 @@ class TestServerOptions:
     async def test_provider_exposes_the_runtime(self, runtime: MCPRuntime) -> None:
         assert RouterProvider(runtime).runtime is runtime
 
-    @pytest.mark.parametrize(
-        ("options", "message"),
-        [
-            ({"mode": "everything"}, "mode must be"),
-            ({"max_results": 0}, "max_results"),
-        ],
-    )
-    async def test_rejects_invalid_options(self, options: dict[str, Any], message: str) -> None:
-        async with MCPRuntime() as runtime:
-            with pytest.raises(ConfigurationError, match=message):
-                runtime.as_mcp_server(**options)
-
     async def test_needs_an_open_runtime(self) -> None:
         runtime = MCPRuntime()
         await runtime.close()
         with pytest.raises(RuntimeClosedError):
             runtime.as_mcp_server()
+
+
+class TestGatewayConfig:
+    @pytest.mark.parametrize(
+        ("options", "message"),
+        [
+            ({"mode": "everything"}, "mode"),
+            ({"max_results": 0}, "max_results"),
+            ({"max_results": True}, "max_results"),
+            ({"name": ""}, "name"),
+            ({"unknown": 1}, "unknown"),
+            (
+                {"mode": "catalog", "search_options": {"always_visible": ["a"]}},
+                "search_options apply only to search mode",
+            ),
+            (
+                {"mode": "code", "search_options": {"always_visible": ["a"]}},
+                "search_options apply only to search mode",
+            ),
+            (
+                {"mode": "search", "code_mode_options": {"max_tool_calls": 3}},
+                "code_mode_options apply only to code mode",
+            ),
+            (
+                {"mode": "catalog", "code_mode_options": {"max_tool_calls": 3}},
+                "code_mode_options apply only to code mode",
+            ),
+            (
+                {"search_options": {"max_results": 3}},
+                "search_options cannot set max_results",
+            ),
+            (
+                {"mode": "code", "code_mode_options": {"discovery_tools": []}},
+                "code_mode_options cannot set discovery_tools",
+            ),
+            ({"server_options": {"name": "other"}}, "server_options cannot set name"),
+        ],
+    )
+    def test_rejects_invalid_options(self, options: dict[str, Any], message: str) -> None:
+        with pytest.raises(ValidationError, match=message):
+            GatewayConfig(**options)
+
+    def test_accepts_options_of_its_mode(self) -> None:
+        search = GatewayConfig(search_options={"search_tool_name": "find"})
+        assert (search.mode, search.max_results) == ("search", 5)
+        code = GatewayConfig(mode="code", code_mode_options={"max_tool_calls": 3})
+        assert code.code_mode_options == {"max_tool_calls": 3}
+        with pytest.raises(ValidationError, match="frozen"):
+            search.mode = "catalog"  # type: ignore[misc]
+
+
+class TestRouterSearchConfig:
+    async def test_validates_its_values(self) -> None:
+        async with MCPRuntime() as runtime:
+            config = RouterSearchConfig(runtime=runtime)
+            assert (config.max_results, dict(config.search_options)) == (5, {})
+            with pytest.raises(ValidationError, match="search_options cannot set max_results"):
+                RouterSearchConfig(runtime=runtime, search_options={"max_results": 2})
+            with pytest.raises(ValidationError, match="max_results"):
+                RouterSearchConfig(runtime=runtime, max_results=0)
+            with pytest.raises(ValidationError, match="runtime"):
+                RouterSearchConfig(runtime="not a runtime")  # type: ignore[arg-type]
 
 
 def test_describe_errors() -> None:

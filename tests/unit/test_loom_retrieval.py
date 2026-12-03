@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 import retrievalloom
+from pydantic import ValidationError
 from retrievalloom import (
     Components,
     EngineConfig,
@@ -16,6 +17,8 @@ from retrievalloom import (
     IngestionConfig,
     IngestionLimits,
     Not,
+    RetrievalRequest,
+    Scope,
 )
 from retrievalloom.contracts.component import ComponentInfo, make_info
 from retrievalloom.contracts.models import RerankerABC, RerankItem, RerankScore
@@ -26,6 +29,7 @@ from mcp_capability_router import (
     ConfigurationError,
     Embedder,
     LoomRetriever,
+    LoomRetrieverConfig,
     Tool,
     document_text,
 )
@@ -82,6 +86,10 @@ def catalog() -> list[Tool]:
         tool("s", "send_email", "Send an email"),
         tool("s", "forecast", "Weather forecast"),
     ]
+
+
+def loom(**options: Any) -> LoomRetriever:
+    return LoomRetriever(LoomRetrieverConfig(**options))
 
 
 @pytest.fixture
@@ -150,43 +158,35 @@ class TestConfiguration:
         retriever = LoomRetriever()
         assert isinstance(retriever, CapabilityRetriever)
         assert retriever.engine is None
+        assert retriever.config == LoomRetrieverConfig()
         assert (retriever.scope.tenant_id, retriever.scope.collection) == (
             "mcp-capability-router",
             "capabilities",
         )
-        assert LoomRetriever(tenant_id="t", collection="c").scope.collection == "c"
+        scope = Scope(tenant_id="t", collection="c")
+        assert loom(scope=scope).scope is scope
 
     @pytest.mark.parametrize(
         ("arguments", "message"),
         [
-            ({"embedder": object()}, "does not subclass Embedder"),
-            ({"reranker": object()}, "does not subclass retrievalloom RerankerABC"),
-            ({"components": object()}, "is not a retrievalloom Components"),
-            ({"config": object()}, "is not a retrievalloom EngineConfig"),
-            ({"resources": object()}, "is not a retrievalloom EngineResources"),
+            ({"embedder": object()}, "embedder"),
+            ({"components": object()}, "components"),
+            ({"config": object()}, "config"),
+            ({"resources": object()}, "resources"),
+            ({"scope": object()}, "scope"),
             (
                 {"embedder": WordEmbedder(), "components": Components(embedding=object())},  # type: ignore[arg-type]
-                "embedder either directly or as components.embedding",
+                "either as embedder or as components.embedding",
             ),
-            (
-                {"reranker": LengthReranker(), "components": Components(reranker=object())},  # type: ignore[arg-type]
-                "reranker either directly or as components.reranker",
-            ),
-            ({"tenant_id": ""}, "invalid tenant_id"),
-            ({"collection": " x "}, "invalid tenant_id"),
             ({"fetch_limit": 0}, "fetch_limit"),
             ({"max_documents": True}, "max_documents"),
         ],
     )
     def test_rejects_invalid_arguments(self, arguments: dict[str, Any], message: str) -> None:
-        with pytest.raises(ConfigurationError, match=message):
-            LoomRetriever(**arguments)
+        with pytest.raises(ValidationError, match=message):
+            LoomRetrieverConfig(**arguments)
 
-    async def test_validates_the_limit_and_skips_empty_candidates(
-        self, retriever: LoomRetriever
-    ) -> None:
-        with pytest.raises(ConfigurationError, match="limit"):
-            await retriever.retrieve("x", catalog(), limit=0)
+    async def test_skips_empty_candidates(self, retriever: LoomRetriever) -> None:
         assert await retriever.retrieve("x", [], limit=3) == []
         assert retriever.engine is None
 
@@ -209,7 +209,7 @@ class TestConfiguration:
         await retriever.close()
 
     async def test_a_given_config_replaces_the_defaults(self) -> None:
-        retriever = LoomRetriever(config=EngineConfig())
+        retriever = loom(config=EngineConfig())
         ranked = await retriever.retrieve("email", catalog(), limit=1)
         assert capability_ids(ranked) == ["s:tool:send_email"]
         await retriever.close()
@@ -305,9 +305,9 @@ class TestKeyword:
         filters: list[object] = []
         search = engine.retrieve
 
-        async def spy(*args: Any, **kwargs: Any) -> Any:
-            filters.append(kwargs["filters"])
-            return await search(*args, **kwargs)
+        async def spy(request: RetrievalRequest) -> Any:
+            filters.append(request.filters)
+            return await search(request)
 
         monkeypatch.setattr(engine, "retrieve", spy)
         assert await retriever.retrieve("email", catalog()[:1], limit=3) == []
@@ -330,7 +330,7 @@ class TestKeyword:
 
     async def test_rejected_capabilities_are_not_indexed(self) -> None:
         config = EngineConfig(ingestion=IngestionConfig(limits=IngestionLimits(max_text_chars=40)))
-        retriever = LoomRetriever(config=config)
+        retriever = loom(config=config)
         short, long = tool("s", "mail", "Mail"), tool("s", "mail_all", "Mail " * 20)
         ranked = await retriever.retrieve("mail", [short, long], limit=2)
         assert capability_ids(ranked) == ["s:tool:mail"]
@@ -343,21 +343,21 @@ class TestKeyword:
         config = EngineConfig(
             ingestion=IngestionConfig(limits=IngestionLimits(max_documents_per_call=2))
         )
-        retriever = LoomRetriever(config=config)
+        retriever = loom(config=config)
         ranked = await retriever.retrieve("weather", catalog(), limit=1)
         assert capability_ids(ranked) == ["s:tool:forecast"]
         assert len(retriever._texts) == 3
         await retriever.close()
 
     async def test_least_recently_seen_capabilities_are_evicted(self) -> None:
-        retriever = LoomRetriever(max_documents=2)
+        retriever = loom(max_documents=2)
         first, second, third = catalog()
         await retriever.retrieve("x", [first, second], limit=2)
         await retriever.retrieve("x", [third], limit=1)
         assert set(retriever._texts) == {second.capability_id, third.capability_id}
         ranked = await retriever.retrieve("read email", [first, second], limit=2)
         assert capability_ids(ranked) == ["s:tool:read_file", "s:tool:send_email"]
-        crowded = LoomRetriever(max_documents=1)
+        crowded = loom(max_documents=1)
         assert len(await crowded.retrieve("read email forecast", catalog(), limit=3)) == 3
         assert len(crowded._texts) == 3
         await retriever.close()
@@ -385,7 +385,7 @@ class TestKeyword:
 class TestEmbeddings:
     async def test_ranks_by_meaning_and_embeds_each_capability_once(self) -> None:
         embedder = WordEmbedder()
-        retriever = LoomRetriever(embedder=embedder)
+        retriever = loom(embedder=embedder)
         ranked = await retriever.retrieve("forecast weather", catalog(), limit=1)
         assert capability_ids(ranked) == ["s:tool:forecast"]
         await retriever.retrieve("email", catalog(), limit=1)
@@ -397,13 +397,13 @@ class TestEmbeddings:
 
     async def test_queries_without_words_rank_by_meaning(self) -> None:
         embedder = WordEmbedder()
-        retriever = LoomRetriever(embedder=embedder)
+        retriever = loom(embedder=embedder)
         assert len(await retriever.retrieve("the", catalog(), limit=3)) == 3
         assert embedder.queries[-1] == "the"
         await retriever.close()
 
     async def test_rejects_an_empty_embedding(self) -> None:
-        retriever = LoomRetriever(embedder=WordEmbedder(size=0))
+        retriever = loom(embedder=WordEmbedder(size=0))
         with pytest.raises(ConfigurationError, match="empty vector"):
             await retriever.retrieve("x", catalog(), limit=1)
 
@@ -416,13 +416,13 @@ class TestEmbeddings:
     async def test_a_restarted_retriever_reuses_stored_documents(self, tmp_path: Path) -> None:
         embedder = WordEmbedder()
         resources = EngineResources(data_dir=tmp_path)
-        first = LoomRetriever(embedder=embedder, resources=resources)
+        first = loom(embedder=embedder, resources=resources)
         assert capability_ids(await first.retrieve("send email", catalog(), limit=1)) == [
             "s:tool:send_email"
         ]
         await first.close()
         embedded = len(embedder.documents)
-        second = LoomRetriever(embedder=embedder, resources=resources)
+        second = loom(embedder=embedder, resources=resources)
         assert capability_ids(await second.retrieve("read file", catalog(), limit=1)) == [
             "s:tool:read_file"
         ]
@@ -431,26 +431,18 @@ class TestEmbeddings:
 
 
 class TestComponents:
-    async def test_a_reranker_reorders_the_matches(self) -> None:
-        reranker = LengthReranker()
-        retriever = LoomRetriever(reranker=reranker)
-        candidates = [tool("s", "file_long", "File " * 10), tool("s", "file", "File")]
-        ranked = await retriever.retrieve("file", candidates, limit=2)
-        assert capability_ids(ranked) == ["s:tool:file", "s:tool:file_long"]
-        assert reranker.calls == 1
-        await retriever.close()
-
     @pytest.mark.filterwarnings(
         "ignore:Exception ignored while finalizing database connection"
         "|Exception ignored in. <sqlite3.Connection"
         ":pytest.PytestUnraisableExceptionWarning"
     )
-    async def test_given_components_are_used_and_filtered(self) -> None:
-        tokenizer = SimpleTokenizer()
-        retriever = LoomRetriever(components=Components(tokenizer=tokenizer))
-        ranked = await retriever.retrieve("email", catalog(), limit=3)
-        assert capability_ids(ranked) == ["s:tool:send_email"]
-        assert await retriever.retrieve("navigation", [tool("s", "navigate")], limit=1) == []
+    async def test_a_reranker_in_the_components_reorders_the_matches(self) -> None:
+        reranker = LengthReranker()
+        retriever = loom(components=Components(reranker=reranker))
+        candidates = [tool("s", "file_long", "File " * 10), tool("s", "file", "File")]
+        ranked = await retriever.retrieve("file", candidates, limit=2)
+        assert capability_ids(ranked) == ["s:tool:file", "s:tool:file_long"]
+        assert reranker.calls == 1
         await retriever.close()
         del retriever
         # Run SQLite's finalizers before this test's warning filter ends.
@@ -461,11 +453,12 @@ class TestComponents:
         "|Exception ignored in. <sqlite3.Connection"
         ":pytest.PytestUnraisableExceptionWarning"
     )
-    async def test_a_reranker_in_the_components_enables_reranking(self) -> None:
-        reranker = LengthReranker()
-        retriever = LoomRetriever(components=Components(reranker=reranker))
-        await retriever.retrieve("email", catalog(), limit=1)
-        assert reranker.calls == 1
+    async def test_given_components_are_used_and_filtered(self) -> None:
+        tokenizer = SimpleTokenizer()
+        retriever = loom(components=Components(tokenizer=tokenizer))
+        ranked = await retriever.retrieve("email", catalog(), limit=3)
+        assert capability_ids(ranked) == ["s:tool:send_email"]
+        assert await retriever.retrieve("navigation", [tool("s", "navigate")], limit=1) == []
         await retriever.close()
         del retriever
         # Run SQLite's finalizers before this test's warning filter ends.

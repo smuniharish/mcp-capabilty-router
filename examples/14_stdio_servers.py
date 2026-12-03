@@ -16,7 +16,16 @@ from pathlib import Path
 
 from fastmcp.client.transports import NpxStdioTransport
 
-from mcp_capability_router import CapabilityType, MCPRuntime, RefreshPolicy, ResiliencePolicy
+from mcp_capability_router import (
+    CapabilityType,
+    ExecuteRequest,
+    MCPRuntime,
+    RefreshPolicy,
+    RegisterServerRequest,
+    ResiliencePolicy,
+    RetrieveRequest,
+    RuntimeConfig,
+)
 
 
 async def main() -> None:
@@ -24,17 +33,22 @@ async def main() -> None:
         note = Path(directory) / "release-notes.md"
         note.write_text("# 1.0.0\nRouted through MCP.", encoding="utf-8")
         server = NpxStdioTransport("@modelcontextprotocol/server-filesystem", [directory])
-        async with MCPRuntime(resilience=ResiliencePolicy(operation_timeout=120)) as runtime:
-            await runtime.register_mcp(
-                "filesystem", server, refresh=RefreshPolicy(on_register=True)
+        config = RuntimeConfig(resilience=ResiliencePolicy(operation_timeout=120))
+        async with MCPRuntime(config) as runtime:
+            await runtime.register(
+                RegisterServerRequest(
+                    server_id="filesystem", target=server, refresh=RefreshPolicy(on_register=True)
+                )
             )
             tools = await runtime.registry.list(type=CapabilityType.TOOL)
             print(f"discovered {len(tools)} tools")
             [match] = await runtime.retrieve(
-                "read the text of a file", type=CapabilityType.TOOL, limit=1
+                RetrieveRequest(query="read the text of a file", type=CapabilityType.TOOL, limit=1)
             )
             print(f"selected: {match.name}")
-            result = await runtime.execute(match.capability_id, {"path": str(note)})
+            result = await runtime.execute(
+                ExecuteRequest(capability_id=match.capability_id, arguments={"path": str(note)})
+            )
             print(result.content[0].text)
 
 

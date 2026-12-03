@@ -37,6 +37,9 @@ from mcp_capability_router import (
     CapabilityType,
     MCPRuntime,
     RefreshPolicy,
+    RegisterServerRequest,
+    RetrieveRequest,
+    RuntimeConfig,
     Tool,
 )
 
@@ -216,22 +219,28 @@ async def main() -> None:
 
         database = SQLite(path)
         policy = RefreshPolicy(state_store=SQLiteStateStore(database))
-        async with MCPRuntime(registry=SQLiteRegistry(database)) as runtime:
-            await runtime.register_mcp("crm", crm_server(), refresh=policy)
-            result = await runtime.refresh_server("crm")
-            print(f"first process stored {result.added_count} capabilities")
+        async with MCPRuntime(RuntimeConfig(registry=SQLiteRegistry(database))) as runtime:
+            await runtime.register(
+                RegisterServerRequest(server_id="crm", target=crm_server(), refresh=policy)
+            )
+            results = await runtime.refresh()
+            print(f"first process stored {results['crm'].added_count} capabilities")
         database.close()
 
         database = SQLite(path)
         policy = RefreshPolicy(state_store=SQLiteStateStore(database))
-        async with MCPRuntime(registry=SQLiteRegistry(database)) as restarted:
-            await restarted.register_mcp("crm", crm_server(), refresh=policy)
-            [match] = await restarted.retrieve("change a customer email", limit=1)
+        async with MCPRuntime(RuntimeConfig(registry=SQLiteRegistry(database))) as restarted:
+            await restarted.register(
+                RegisterServerRequest(server_id="crm", target=crm_server(), refresh=policy)
+            )
+            [match] = await restarted.retrieve(
+                RetrieveRequest(query="change a customer email", limit=1)
+            )
             print(f"after a restart, without refreshing: {match.capability_id}")
             assert isinstance(match, Tool)
             print(f"input schema survives: {sorted(match.input_schema['properties'])}")
 
-            result = await restarted.refresh_server("crm")
+            result = (await restarted.refresh())["crm"]
             print(
                 f"a refresh finds {result.unchanged_count} unchanged and "
                 f"{result.added_count} new capabilities"

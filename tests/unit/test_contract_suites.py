@@ -50,7 +50,7 @@ class MinimalRegistry(CapabilityRegistry):
 
     async def list(
         self, *, server_id: str | None = None, type: CapabilityType | None = None
-    ) -> list[Capability]:
+    ) -> Sequence[Capability]:
         return [
             c
             for c in self.items.values()

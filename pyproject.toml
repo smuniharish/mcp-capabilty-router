@@ -1,10 +1,10 @@
 [build-system]
-requires = ["uv_build>=0.13.9,<0.14"]
+requires = ["uv_build>=0.13.12,<0.14"]
 build-backend = "uv_build"
 
 [project]
 name = "mcp-capability-router"
-version = "2.0.1"
+version = "3.0.0"
 description = "Framework-agnostic, asyncio-first capability routing for MCP tools, resources, and prompts."
 readme = "README.md"
 requires-python = ">=3.12,<3.15"
@@ -44,26 +44,26 @@ classifiers = [
 dependencies = [
   "aiolimiter>=1.3.0,<2",
   "anyio>=4.16.0,<5",
-  "fastmcp>=4.2.1,<5",
-  "httpx2>=2.16.2,<3",
+  "fastmcp>=4.2.6,<5",
+  "httpx2>=2.17.0,<3",
   "mcp>=2.3.0,<3",
-  "opentelemetry-api>=1.45.2,<2",
-  "pydantic>=2.14.3,<3",
+  "opentelemetry-api>=1.45.3,<2",
+  "pydantic>=2.14.4,<3",
   "purgatory>=3.0.2,<4",
-  "refresh-engine>=1.0.1,<2",
-  "retrievalloom>=0.2.0,<0.3",
+  "refresh-engine>=2.0.0,<3",
+  "retrievalloom>=1.0.0,<2",
   "tenacity>=9.2.1,<10",
 ]
 
 [project.optional-dependencies]
 langchain = [
-  "langchain>=1.5.0,<2",
-  "langchain-core>=1.8.2,<2",
+  "langchain>=1.5.2,<2",
+  "langchain-core>=1.8.5,<2",
 ]
-codemode = ["fastmcp[code-mode]>=4.2.1,<5"]
+codemode = ["fastmcp[code-mode]>=4.2.6,<5"]
 otel = [
-  "opentelemetry-sdk>=1.45.2,<2",
-  "refresh-engine[otel]>=1.0.1,<2",
+  "opentelemetry-sdk>=1.45.3,<2",
+  "refresh-engine[otel]>=2.0.0,<3",
 ]
 redis = ["purgatory[redis]>=3.0.2,<4"]
 all = ["mcp-capability-router[codemode,langchain,otel,redis]"]
@@ -77,29 +77,29 @@ Repository = "https://github.com/smuniharish/mcp-capabilty-router"
 
 [dependency-groups]
 test = [
-  "coverage[toml]>=7.17.3",
-  "hypothesis>=6.170.15",
+  "coverage[toml]>=7.18.0",
+  "hypothesis>=6.170.27",
   "pytest>=9.2.0",
   "pytest-asyncio>=1.5.0",
   "pytest-cov>=7.1.0",
   "pytest-timeout>=2.4.0",
   "skills-ref>=0.1.1,<1",
 ]
-lint = ["ruff>=0.17.5"]
-types = ["pyrefly>=1.4.1"]
+lint = ["ruff>=0.17.6"]
+types = ["pyrefly>=1.5.1"]
 docs = [
   "griffe-pydantic>=1.3.2,<2",
   "mkdocstrings-python>=2.0.11,<3",
-  "zensical>=0.1.2,<0.2",
+  "zensical>=0.1.5,<0.2",
 ]
 examples = [
   "asyncpg>=0.32.0,<1",
-  "deepagents>=0.7.39,<1",
-  "langchain-openai>=1.8.1,<2",
-  "langgraph>=1.2.22,<2",
+  "deepagents>=0.7.44,<1",
+  "langchain-openai>=1.8.5,<2",
+  "langgraph>=1.2.25,<2",
   "langgraph-swarm>=0.1.0,<1",
-  "openai>=3.55.0,<4",
-  "opentelemetry-exporter-otlp-proto-grpc>=1.45.2,<2",
+  "openai>=3.62.2,<4",
+  "opentelemetry-exporter-otlp-proto-grpc>=1.45.3,<2",
   "prometheus-client>=0.26.0,<1",
 ]
 package = ["twine>=7.0.0"]
@@ -210,6 +210,13 @@ ignore = ["D105", "D107"]
 
 [tool.ruff.lint.pydocstyle]
 convention = "google"
+
+[tool.ruff.lint.flake8-type-checking]
+# Pydantic resolves the annotations of these models at runtime.
+runtime-evaluated-base-classes = [
+  "pydantic.BaseModel",
+  "mcp_capability_router._internal.model.FrozenModel",
+]
 
 [tool.ruff.lint.per-file-ignores]
 # `type` is the public keyword that filters capabilities by kind.

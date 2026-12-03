@@ -1,9 +1,9 @@
 """Abstract base classes for adapters, registries, retrievers, and interceptors.
 
 Every extension point is an `abc.ABC`: subclass it and implement its abstract methods.
-The runtime checks the objects it receives with `isinstance` and raises
-`ConfigurationError` for one that does not subclass the expected base class, so a
-misconfigured runtime fails when it is created instead of on first use.
+Configurations check the objects they receive with `isinstance` and raise
+`pydantic.ValidationError` for one that does not subclass the expected base class,
+so a misconfigured runtime fails when it is configured instead of on first use.
 """
 
 from __future__ import annotations

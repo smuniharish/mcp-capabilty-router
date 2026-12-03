@@ -7,17 +7,21 @@ from typing import Any
 import pytest
 from fastmcp.client.client import CallToolResult
 from mcp import types
+from pydantic import ValidationError
 
 import mcp_capability_router.interceptors as interceptors
 from mcp_capability_router import (
-    ConfigurationError,
+    ExecuteRequest,
     InMemoryResultCacheStore,
     MCPRuntime,
     Operation,
     OperationContext,
     RefreshPolicy,
+    RegisterServerRequest,
+    RuntimeConfig,
     ServerConnectionError,
     ToolResultCache,
+    ToolResultCacheConfig,
 )
 from tests.support import FakeAdapter, mcp_tool, resource, tool
 
@@ -48,9 +52,9 @@ class Counter:
 
 
 class TestInMemoryResultCacheStore:
-    @pytest.mark.parametrize("value", [0, True, 1.5])
+    @pytest.mark.parametrize("value", [0, -1, True, 1.5, "2"])
     def test_rejects_invalid_sizes(self, value: Any) -> None:
-        with pytest.raises(ConfigurationError, match="max_entries"):
+        with pytest.raises(ValidationError):
             InMemoryResultCacheStore(max_entries=value)
 
     async def test_evicts_least_recently_used_and_expired_entries(
@@ -94,13 +98,22 @@ class TestToolResultCache:
             ({"ttl": 0}, "ttl"),
             ({"ttl": True}, "ttl"),
             ({"ttl": float("nan")}, "ttl"),
-            ({"store": object()}, "ResultCacheStore"),
+            ({"ttl": float("inf")}, "ttl"),
+            ({"store": object()}, "store"),
             ({"cacheable": 42}, "cacheable"),
+            ({"unknown": 1}, "unknown"),
         ],
     )
     def test_rejects_invalid_options(self, options: dict[str, Any], message: str) -> None:
-        with pytest.raises(ConfigurationError, match=message):
-            ToolResultCache(**options)
+        with pytest.raises(ValidationError, match=message):
+            ToolResultCacheConfig(**options)
+
+    def test_exposes_its_configuration(self) -> None:
+        store = InMemoryResultCacheStore(max_entries=4)
+        config = ToolResultCacheConfig(ttl=30, store=store)
+        cache = ToolResultCache(config)
+        assert (cache.config, cache.store) == (config, store)
+        assert ToolResultCache().config == ToolResultCacheConfig()
 
     async def test_caches_read_only_calls_by_arguments(self) -> None:
         cache = ToolResultCache()
@@ -124,7 +137,9 @@ class TestToolResultCache:
         for context in (call(WRITER), call(q=object()), read, read):
             await cache(context, counter)
         assert counter.calls == 4
-        custom = ToolResultCache(cacheable=lambda capability: capability.name == "delete")
+        custom = ToolResultCache(
+            ToolResultCacheConfig(cacheable=lambda capability: capability.name == "delete")
+        )
         await custom(call(WRITER), counter)
         await custom(call(WRITER), counter)
         assert counter.calls == 5
@@ -239,11 +254,16 @@ class TestToolResultCache:
         adapter = FakeAdapter(
             tools=[mcp_tool("search", "Search", annotations={"readOnlyHint": True})]
         )
-        cache = ToolResultCache(ttl=60)
-        async with MCPRuntime(interceptors=[cache]) as runtime:
-            await runtime.register_server(
-                "crm", lambda: adapter, refresh=RefreshPolicy(on_register=True)
+        cache = ToolResultCache(ToolResultCacheConfig(ttl=60))
+        async with MCPRuntime(RuntimeConfig(interceptors=[cache])) as runtime:
+            await runtime.register(
+                RegisterServerRequest(
+                    server_id="crm",
+                    adapter_factory=lambda: adapter,
+                    refresh=RefreshPolicy(on_register=True),
+                )
             )
-            first = await runtime.execute("crm:tool:search", {"q": "x"})
+            request = ExecuteRequest(capability_id="crm:tool:search", arguments={"q": "x"})
+            first = await runtime.execute(request)
             adapter.failures["call_tool"] = [ServerConnectionError("down")]
-            assert await runtime.execute("crm:tool:search", {"q": "x"}) == first
+            assert await runtime.execute(request) == first

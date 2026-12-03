@@ -13,7 +13,14 @@ from common import billing_server, crm_server
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
-from mcp_capability_router import CapabilityType, MCPRuntime, RefreshPolicy
+from mcp_capability_router import (
+    CapabilityType,
+    ExecuteRequest,
+    MCPRuntime,
+    RefreshPolicy,
+    RegisterServerRequest,
+    RetrieveRequest,
+)
 
 
 @dataclass
@@ -27,11 +34,15 @@ class Request:
 
 def build_workflow(runtime: MCPRuntime) -> CompiledStateGraph[Request]:
     async def route(state: Request) -> dict[str, Any]:
-        [match] = await runtime.query(state.request, type=CapabilityType.TOOL, limit=1)
+        [match] = await runtime.retrieve(
+            RetrieveRequest(query=state.request, type=CapabilityType.TOOL, limit=1)
+        )
         return {"capability_id": match.capability_id}
 
     async def act(state: Request) -> dict[str, Any]:
-        result = await runtime.execute(state.capability_id, state.arguments)
+        result = await runtime.execute(
+            ExecuteRequest(capability_id=state.capability_id, arguments=state.arguments)
+        )
         return {"result": result.data}
 
     def report(state: Request) -> dict[str, Any]:
@@ -51,8 +62,10 @@ def build_workflow(runtime: MCPRuntime) -> CompiledStateGraph[Request]:
 async def main() -> None:
     async with MCPRuntime() as runtime:
         policy = RefreshPolicy(on_query_miss=True)
-        await runtime.register_mcp("crm", crm_server(), refresh=policy)
-        await runtime.register_mcp("billing", billing_server(), refresh=policy)
+        for server_id, server in (("crm", crm_server()), ("billing", billing_server())):
+            await runtime.register(
+                RegisterServerRequest(server_id=server_id, target=server, refresh=policy)
+            )
         workflow = build_workflow(runtime)
         for request, arguments in (
             ("list the invoices of a customer", {"customer_id": "c-100"}),

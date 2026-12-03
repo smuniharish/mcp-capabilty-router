@@ -6,6 +6,33 @@ All notable changes are recorded here using
 
 ## Unreleased
 
+## [3.0.0]
+
+### Changed
+
+- Every public operation and component takes a single input object. `MCPRuntime`
+  takes a `RuntimeConfig`; runtime operations take request models such as
+  `RegisterServerRequest`, `ServerRequest`, `RefreshServersRequest`,
+  `RetrieveRequest`, `CapabilityRequest`, `ExecuteRequest`, `PromptRequest`,
+  `ToolRequest`, `RouteToolsRequest`, and `ResolveToolRequest`.
+- Components are configured with `FastMCPConfig`, `GatewayConfig`,
+  `RouterSearchConfig`, `LoomRetrieverConfig`, `ToolResultCacheConfig`,
+  `OpenTelemetryConfig`, `CapabilityRoutingConfig`, and
+  `VectorStoreRetrieverConfig`. Invalid values raise `pydantic.ValidationError`.
+- `MCPRuntime.register` registers every server, from a FastMCP target or an
+  adapter factory, and `MCPRuntime.refresh` refreshes one, several, or all servers
+  and returns the result of each server by ID.
+- `RuntimeConfig` exposes the downstream customization points: the FastMCP client
+  options of each server, the refresh-engine state store, the RetrievalLoom engine
+  configuration, components, resources, and execution scope, the gateway's search,
+  code-mode, and FastMCP server options, and the OpenTelemetry tracer and tracer
+  provider.
+- `RefreshPolicy` and `ResiliencePolicy` are immutable Pydantic models.
+- The RetrievalLoom reranker is configured through `Components(reranker=...)`.
+- Added `capability_server_id`.
+- Raised every dependency to its latest stable release.
+- The model examples create and close their HTTP clients inside the event loop.
+
 ### Added
 
 - Live PyPI download badges and a link to interactive download charts.
@@ -28,22 +55,19 @@ All notable changes are recorded here using
 
 ### Changed
 
-- **Breaking:** `LoomRetriever` replaces `QdrantRetriever` as the default
-  retriever. It ranks with a [RetrievalLoom](https://pypi.org/project/retrievalloom/)
+- `LoomRetriever` is the default retriever. It ranks with a [RetrievalLoom](https://pypi.org/project/retrievalloom/)
   engine: BM25 without arguments, BM25 and dense rankings fused by reciprocal rank
   fusion with an `Embedder`, and optionally reordered by a RetrievalLoom reranker.
-  Existing keyword matching behavior is retained.
-- **Breaking:** `RetrievalMode` and `Fusion` are removed. The ranking methods and
-  their fusion are configured with a RetrievalLoom `EngineConfig` through
+- The ranking methods and their fusion are configured with a RetrievalLoom `EngineConfig` through
   `LoomRetriever(config=...)`.
-- **Breaking:** Python 3.15 is no longer supported.
+- Supported Python versions are 3.12 through 3.14.
 - The retriever conformance suite in `mcp_capability_router.testing` closes the
   retriever after each test.
-- Example 18 is now `18_durable_index.py`: a capability index kept in a data
+- Example `18_durable_index.py` shows a capability index kept in a data
   directory, or in a Qdrant server, that a restarted process does not embed again.
 - Examples 08 and 18 load a LangChain embedding model or a local sentence-transformers
   model, and example 08 an optional cross-encoder reranker.
-- `qdrant-client` is no longer a direct dependency; RetrievalLoom installs it.
+- `qdrant-client` is installed through RetrievalLoom.
 - Minimum dependency versions are raised to their latest compatible releases:
   fastmcp 4.2.1, httpx2 2.16.2, refresh-engine 1.0.1, langchain-core 1.8.2,
   zensical 0.1.2, deepagents 0.7.39, langchain-openai 1.8.1, langgraph 1.2.22,
@@ -61,23 +85,8 @@ All notable changes are recorded here using
   across restarts.
 - A `models` dependency group with sentence-transformers and CPU-only PyTorch for
   the examples, benchmarks, and live tests that use local models.
-
-### Migration
-
-| 1.x | 2.0 |
-| --- | --- |
-| `QdrantRetriever()` | `LoomRetriever()` |
-| `QdrantRetriever(embedder=e)` | `LoomRetriever(embedder=e)` |
-| `QdrantRetriever(embedder=e, mode="dense")` | `LoomRetriever(embedder=e, config=...)` with keyword ranking disabled |
-| `QdrantRetriever(client=c, collection_name=n)` | `LoomRetriever(components=Components(vector_store=QdrantVectorStore(client=c)), collection=n)` |
-| `max_points=...` | `max_documents=...` |
-| `prefetch_limit=...` | `fetch_limit=...` |
-| `fusion=...`, `rrf_k=...` | `config=EngineConfig(...)` |
-
-The RetrievalLoom engine starts with the first query and takes a second or two to
-inspect the host, so create one runtime per process rather than per request.
-Indexes written by `QdrantRetriever` are not read by `LoomRetriever`; capabilities
-are indexed again on first sight.
+- The RetrievalLoom engine starts with the first query and inspects the host, so
+  create one runtime per process rather than per request.
 
 ## [1.0.2]
 
@@ -159,6 +168,8 @@ are indexed again on first sight.
 
 - Initial release.
 
+[3.0.0]: https://github.com/smuniharish/mcp-capabilty-router/compare/v2.0.1...v3.0.0
+[2.0.1]: https://github.com/smuniharish/mcp-capabilty-router/compare/v2.0.0...v2.0.1
 [2.0.0]: https://github.com/smuniharish/mcp-capabilty-router/compare/v1.0.2...v2.0.0
 [1.0.2]: https://github.com/smuniharish/mcp-capabilty-router/compare/v1.0.1...v1.0.2
 [1.0.1]: https://github.com/smuniharish/mcp-capabilty-router/compare/v1.0.0...v1.0.1

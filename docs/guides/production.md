@@ -16,16 +16,25 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from mcp_capability_router import MCPRuntime, RefreshPolicy, ResiliencePolicy
+from mcp_capability_router import (
+    MCPRuntime,
+    RefreshPolicy,
+    RegisterServerRequest,
+    ResiliencePolicy,
+    RuntimeConfig,
+)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    async with MCPRuntime(resilience=ResiliencePolicy(operation_timeout=30)) as runtime:
-        await runtime.register_mcp(
-            "docs",
-            "https://docs.example.com/mcp",
-            refresh=RefreshPolicy(on_register=True, on_query_miss=True, interval=900),
+    config = RuntimeConfig(resilience=ResiliencePolicy(operation_timeout=30))
+    async with MCPRuntime(config) as runtime:
+        await runtime.register(
+            RegisterServerRequest(
+                server_id="docs",
+                target="https://docs.example.com/mcp",
+                refresh=RefreshPolicy(on_register=True, on_query_miss=True, interval=900),
+            )
         )
         app.state.router = runtime
         yield
@@ -54,8 +63,8 @@ app = FastAPI(lifespan=lifespan)
 
 ## Security
 
-- [ ] Pass credentials through targets or adapter factories, never through tool
-      arguments.
+- [ ] Pass credentials through targets, `client_options`, or adapter factories, never
+      through tool arguments.
 - [ ] Register only trusted servers, and scope local servers to the resources they
       need.
 - [ ] Restrict destructive tools with an interceptor, an allow-list, or human
@@ -65,7 +74,7 @@ app = FastAPI(lifespan=lifespan)
 
 - [ ] Export the runtime's metrics to your monitoring system.
 - [ ] Collect `WARNING` and higher from the `mcp_capability_router` logger.
-- [ ] Report `health(server_id)` in readiness checks and dashboards.
+- [ ] Report `health(ServerRequest(server_id=...))` in readiness checks and dashboards.
 - [ ] Alert on open circuits, rising failure outcomes, and failed refreshes.
 
 ## Agents

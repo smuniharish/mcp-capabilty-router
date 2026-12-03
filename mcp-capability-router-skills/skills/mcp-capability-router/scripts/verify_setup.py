@@ -11,7 +11,14 @@ from importlib.metadata import requires, version
 async def verify() -> dict[str, object]:
     from fastmcp import FastMCP
 
-    from mcp_capability_router import MCPRuntime, RefreshPolicy, ResiliencePolicy
+    from mcp_capability_router import (
+        MCPRuntime,
+        RefreshPolicy,
+        RegisterServerRequest,
+        ResiliencePolicy,
+        RouteToolsRequest,
+        RuntimeConfig,
+    )
 
     server = FastMCP("setup")
 
@@ -20,9 +27,14 @@ async def verify() -> dict[str, object]:
         """Echo text."""
         return text
 
-    async with MCPRuntime(resilience=ResiliencePolicy(operation_timeout=10)) as runtime:
-        await runtime.register_mcp("setup", server, refresh=RefreshPolicy(on_register=True))
-        [tool] = await runtime.route_tools("echo text", limit=1)
+    config = RuntimeConfig(resilience=ResiliencePolicy(operation_timeout=10))
+    async with MCPRuntime(config) as runtime:
+        await runtime.register(
+            RegisterServerRequest(
+                server_id="setup", target=server, refresh=RefreshPolicy(on_register=True)
+            )
+        )
+        [tool] = await runtime.route_tools(RouteToolsRequest(query="echo text", limit=1))
         result = await tool({"text": "ready"})
         if result.data != "ready":
             msg = f"unexpected tool result: {result!r}"

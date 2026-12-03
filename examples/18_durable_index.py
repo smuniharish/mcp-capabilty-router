@@ -27,7 +27,16 @@ from retrieval_models import load_embedder
 from retrievalloom import Components, EngineResources
 from retrievalloom.index.vector import QdrantVectorStore
 
-from mcp_capability_router import Embedder, LoomRetriever, MCPRuntime, RefreshPolicy
+from mcp_capability_router import (
+    Embedder,
+    LoomRetriever,
+    LoomRetrieverConfig,
+    MCPRuntime,
+    RefreshPolicy,
+    RegisterServerRequest,
+    RetrieveRequest,
+    RuntimeConfig,
+)
 
 COLLECTIONS = "mcp_router_example"
 
@@ -55,17 +64,24 @@ async def process(
         None if client is None else QdrantVectorStore(client=client, collection_prefix=COLLECTIONS)
     )
     retriever = LoomRetriever(
-        embedder=counting,
-        components=None if store is None else Components(vector_store=store),
-        resources=EngineResources(data_dir=data_dir),
+        LoomRetrieverConfig(
+            embedder=counting,
+            components=None if store is None else Components(vector_store=store),
+            resources=EngineResources(data_dir=data_dir),
+        )
     )
     try:
-        async with MCPRuntime(retriever=retriever) as runtime:
+        async with MCPRuntime(RuntimeConfig(retriever=retriever)) as runtime:
             policy = RefreshPolicy(on_register=True)
-            await runtime.register_mcp("crm", crm_server(), refresh=policy)
-            await runtime.register_mcp("billing", billing_server(), refresh=policy)
-            await runtime.register_mcp("docs", docs_server(), refresh=policy)
-            [match] = await runtime.retrieve("refund an invoice", limit=1)
+            for server_id, server in (
+                ("crm", crm_server()),
+                ("billing", billing_server()),
+                ("docs", docs_server()),
+            ):
+                await runtime.register(
+                    RegisterServerRequest(server_id=server_id, target=server, refresh=policy)
+                )
+            [match] = await runtime.retrieve(RetrieveRequest(query="refund an invoice", limit=1))
             print(f"{name}: best match {match.capability_id}")
             print(f"{name}: embedded {counting.embedded} capability texts")
     finally:

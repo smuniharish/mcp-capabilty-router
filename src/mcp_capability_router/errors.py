@@ -19,7 +19,12 @@ class MCPCapabilityRouterError(Exception):
 
 
 class ConfigurationError(MCPCapabilityRouterError, ValueError):
-    """An argument or a configuration value is invalid."""
+    """The configuration conflicts with the runtime's state or its environment.
+
+    For example, a server ID is already registered, a state store is used by two
+    servers, an engine rejects its components, or an extra is missing. Invalid
+    configuration and request values raise `pydantic.ValidationError` instead.
+    """
 
 
 class ServerNotFoundError(MCPCapabilityRouterError, LookupError):

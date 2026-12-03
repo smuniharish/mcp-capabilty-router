@@ -21,19 +21,21 @@ from tenacity import (
     wait_exponential_jitter,
 )
 
-from mcp_capability_router import MCPRuntime, ResiliencePolicy, is_retryable
+from mcp_capability_router import MCPRuntime, ResiliencePolicy, RuntimeConfig, is_retryable
 
 runtime = MCPRuntime(
-    max_concurrency=32,
-    resilience=ResiliencePolicy(
-        operation_timeout=30,
-        retry=AsyncRetrying(
-            stop=stop_after_attempt(3),
-            wait=wait_exponential_jitter(multiplier=0.2, max=5),
-            retry=retry_if_exception(is_retryable),
+    RuntimeConfig(
+        max_concurrency=32,
+        resilience=ResiliencePolicy(
+            operation_timeout=30,
+            retry=AsyncRetrying(
+                stop=stop_after_attempt(3),
+                wait=wait_exponential_jitter(multiplier=0.2, max=5),
+                retry=retry_if_exception(is_retryable),
+            ),
+            rate_limiter=AsyncLimiter(100, time_period=1),
         ),
-        rate_limiter=AsyncLimiter(100, time_period=1),
-    ),
+    )
 )
 ```
 
@@ -66,11 +68,11 @@ Tool calls are retried only when marked read-only or idempotent by their server.
 your application can prevent duplicate effects. Resources and prompts remain
 eligible for the configured retry policy.
 
-Pass `resilience=ResiliencePolicy(...)` to `register_server` or `register_mcp` to
-override the runtime policy for one server. This replaces the policy rather than
-merging its fields; use `dataclasses.replace(runtime.resilience, ...)` to vary only
-selected fields. A policy's `max_concurrency` limits that server in addition to
-the runtime-wide limit.
+Pass `resilience=ResiliencePolicy(...)` to `RegisterServerRequest` to override the
+runtime policy for one server. The server uses that policy instead of the runtime's,
+without merging their fields; use `runtime.resilience.model_copy(update={...})` to
+vary only selected fields. A policy's `max_concurrency` limits that server in
+addition to the runtime-wide limit.
 
 ## Failure classification
 
@@ -157,7 +159,7 @@ breakers = AsyncCircuitBreakerFactory(
     default_ttl=60,
     uow=AsyncRedisUnitOfWork("redis://localhost:6379/0"),
 )
-runtime = MCPRuntime(resilience=ResiliencePolicy(circuit_breaker=breakers))
+runtime = MCPRuntime(RuntimeConfig(resilience=ResiliencePolicy(circuit_breaker=breakers)))
 ```
 
 Install `mcp-capability-router[redis]` for Redis storage. The runtime initializes
@@ -189,7 +191,7 @@ from typing import Any
 
 from aiolimiter import AsyncLimiter
 
-from mcp_capability_router import MCPRuntime, OperationContext
+from mcp_capability_router import MCPRuntime, OperationContext, RuntimeConfig
 
 LIMITS = {"search": AsyncLimiter(10, time_period=1)}
 
@@ -203,7 +205,7 @@ async def limit_per_server(
     return await call_next()
 
 
-runtime = MCPRuntime(interceptors=[limit_per_server])
+runtime = MCPRuntime(RuntimeConfig(interceptors=[limit_per_server]))
 ```
 
 ## Interceptors
@@ -216,7 +218,8 @@ arguments, do work before and after the operation, or raise to reject it. See
 
 ## Health
 
-`health(server_id)` returns the worst state among the circuits of a server:
+`health(ServerRequest(server_id=...))` returns the worst state among the circuits of
+a server:
 
 | State | Meaning |
 | --- | --- |

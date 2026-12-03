@@ -58,6 +58,11 @@ def make_capability_id(server_id: str, type: CapabilityType, name: str) -> str:
     return f"{server_id}:{CapabilityType(type).value}:{name}"
 
 
+def capability_server_id(capability_id: str) -> str:
+    """Return the ID of the server of a capability: the part of its ID before the first `:`."""
+    return capability_id.split(":", 1)[0]
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Capability:
     """Metadata of one capability offered by an MCP server.

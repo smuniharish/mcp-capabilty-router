@@ -71,7 +71,12 @@ import asyncio
 
 from fastmcp import FastMCP
 
-from mcp_capability_router import MCPRuntime, RefreshPolicy
+from mcp_capability_router import (
+    MCPRuntime,
+    RefreshPolicy,
+    RegisterServerRequest,
+    RouteToolsRequest,
+)
 
 weather = FastMCP("weather")
 
@@ -90,8 +95,14 @@ def list_alerts(region: str) -> list[str]:
 
 async def main() -> None:
     async with MCPRuntime() as runtime:
-        await runtime.register_mcp("weather", weather, refresh=RefreshPolicy(on_register=True))
-        [tool] = await runtime.route_tools("What is the forecast for Paris?", limit=1)
+        await runtime.register(
+            RegisterServerRequest(
+                server_id="weather", target=weather, refresh=RefreshPolicy(on_register=True)
+            )
+        )
+        [tool] = await runtime.route_tools(
+            RouteToolsRequest(query="What is the forecast for Paris?", limit=1)
+        )
         print(tool.capability_id)
 
         result = await tool({"city": "Paris"})
@@ -123,12 +134,15 @@ message:
 ```python
 from langchain.agents import create_agent
 
-from mcp_capability_router.integrations.langchain import CapabilityRoutingMiddleware
+from mcp_capability_router.integrations.langchain import (
+    CapabilityRoutingConfig,
+    CapabilityRoutingMiddleware,
+)
 
 agent = create_agent(
     "openai:gpt-5.4-mini",
     tools=[],
-    middleware=[CapabilityRoutingMiddleware(runtime, limit=5)],
+    middleware=[CapabilityRoutingMiddleware(CapabilityRoutingConfig(runtime=runtime, limit=5))],
 )
 result = await agent.ainvoke(
     {"messages": [{"role": "user", "content": "What is the forecast for Paris?"}]}

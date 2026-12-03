@@ -36,36 +36,49 @@ Create one runtime per tenant, agent, or trust boundary; runtimes share nothing.
 
 ## Register servers
 
-`register_mcp` registers any server that [FastMCP](https://gofastmcp.com) can reach:
+`register` takes a `RegisterServerRequest` and registers any server that
+[FastMCP](https://gofastmcp.com) can reach:
 
 ```python
 from fastmcp.client.transports import NpxStdioTransport
 
-await runtime.register_mcp("docs", "https://docs.example.com/mcp")
-await runtime.register_mcp("local", "./servers/inventory.py")
-await runtime.register_mcp(
-    "files", NpxStdioTransport("@modelcontextprotocol/server-filesystem", ["/data"])
+from mcp_capability_router import RegisterServerRequest
+
+await runtime.register(
+    RegisterServerRequest(server_id="docs", target="https://docs.example.com/mcp")
+)
+await runtime.register(RegisterServerRequest(server_id="local", target="./servers/inventory.py"))
+await runtime.register(
+    RegisterServerRequest(
+        server_id="files",
+        target=NpxStdioTransport("@modelcontextprotocol/server-filesystem", ["/data"]),
+    )
 )
 ```
 
-The first argument is the server ID: 1 to 64 letters, digits, hyphens, or
+`server_id` is the server ID: 1 to 64 letters, digits, hyphens, or
 underscores, starting with a letter or a digit. Registration connects to nothing.
 The runtime opens a connection when an operation first needs the server, and keeps
 it open until the server is unregistered or the runtime closes.
 
 ## Discover capabilities
 
-`refresh_server` lists the tools, resources, and prompts of a server and stores their
+`refresh` lists the tools, resources, and prompts of the servers that a
+`RefreshServersRequest` names, every registered server by default, and stores their
 metadata in the registry. Each capability gets an ID of the form
 `<server_id>:<type>:<name>`, such as `docs:tool:search_docs`, where the name of a
 resource is its URI. To discover a server as soon as it is registered, pass a refresh
 policy instead:
 
 ```python
-from mcp_capability_router import RefreshPolicy
+from mcp_capability_router import RefreshPolicy, RegisterServerRequest
 
-await runtime.register_mcp(
-    "docs", "https://docs.example.com/mcp", refresh=RefreshPolicy(on_register=True)
+await runtime.register(
+    RegisterServerRequest(
+        server_id="docs",
+        target="https://docs.example.com/mcp",
+        refresh=RefreshPolicy(on_register=True),
+    )
 )
 ```
 
@@ -74,7 +87,8 @@ query finds nothing; see [Discovery and refresh](guides/refresh.md).
 
 ## Retrieve and use capabilities
 
-`retrieve` ranks the stored metadata against a request without calling any server.
+Every operation takes one request model. `retrieve` ranks the stored metadata against
+a `RetrieveRequest` without calling any server.
 `execute` calls a tool, `read_resource` reads a resource, and `get_prompt` renders a
 prompt; `route_tools` ranks tools and returns them ready to call. This program puts it all together with an in-process server:
 
@@ -84,7 +98,16 @@ import asyncio
 
 from fastmcp import FastMCP
 
-from mcp_capability_router import CapabilityType, MCPRuntime
+from mcp_capability_router import (
+    CapabilityRequest,
+    CapabilityType,
+    MCPRuntime,
+    PromptRequest,
+    RefreshServersRequest,
+    RegisterServerRequest,
+    RetrieveRequest,
+    RouteToolsRequest,
+)
 
 support = FastMCP("support")
 TICKETS = {"T-1": "Printer offline", "T-2": "VPN drops every hour"}
@@ -114,19 +137,27 @@ def reply(ticket_id: str) -> str:
 
 async def main() -> None:
     async with MCPRuntime() as runtime:
-        await runtime.register_mcp("support", support)
-        result = await runtime.refresh_server("support")
-        print(f"discovered {result.added_count} capabilities")
+        await runtime.register(RegisterServerRequest(server_id="support", target=support))
+        results = await runtime.refresh(RefreshServersRequest(server_ids=("support",)))
+        print(f"discovered {results['support'].added_count} capabilities")
 
-        [tool] = await runtime.route_tools("search tickets about the VPN", limit=1)
+        [tool] = await runtime.route_tools(
+            RouteToolsRequest(query="search tickets about the VPN", limit=1)
+        )
         result = await tool({"text": "vpn"})
         print(f"{tool.name}: {result.data}")
 
-        [runbook] = await runtime.retrieve("vpn", type=CapabilityType.RESOURCE, limit=1)
-        [contents] = await runtime.read_resource(runbook.capability_id)
+        [runbook] = await runtime.retrieve(
+            RetrieveRequest(query="vpn", type=CapabilityType.RESOURCE, limit=1)
+        )
+        [contents] = await runtime.read_resource(
+            CapabilityRequest(capability_id=runbook.capability_id)
+        )
         print(f"{runbook.name}: {contents.text}")
 
-        prompt = await runtime.get_prompt("support:prompt:reply", {"ticket_id": "T-2"})
+        prompt = await runtime.get_prompt(
+            PromptRequest(capability_id="support:prompt:reply", arguments={"ticket_id": "T-2"})
+        )
         print(f"prompt: {prompt.messages[0].content.text}")
 
 
@@ -163,17 +194,24 @@ from tenacity import (
     wait_exponential_jitter,
 )
 
-from mcp_capability_router import MCPRuntime, ResiliencePolicy, is_retryable
+from mcp_capability_router import (
+    MCPRuntime,
+    ResiliencePolicy,
+    RuntimeConfig,
+    is_retryable,
+)
 
 runtime = MCPRuntime(
-    resilience=ResiliencePolicy(
-        operation_timeout=30,
-        retry=AsyncRetrying(
-            stop=stop_after_attempt(3),
-            wait=wait_exponential_jitter(multiplier=0.2, max=5),
-            retry=retry_if_exception(is_retryable),
+    RuntimeConfig(
+        resilience=ResiliencePolicy(
+            operation_timeout=30,
+            retry=AsyncRetrying(
+                stop=stop_after_attempt(3),
+                wait=wait_exponential_jitter(multiplier=0.2, max=5),
+                retry=retry_if_exception(is_retryable),
+            ),
         ),
-    ),
+    )
 )
 ```
 
@@ -195,12 +233,15 @@ message and adds them to the call. Tool calls run through the runtime:
 ```python
 from langchain.agents import create_agent
 
-from mcp_capability_router.integrations.langchain import CapabilityRoutingMiddleware
+from mcp_capability_router.integrations.langchain import (
+    CapabilityRoutingConfig,
+    CapabilityRoutingMiddleware,
+)
 
 agent = create_agent(
     "openai:gpt-5.4-mini",
     tools=[],
-    middleware=[CapabilityRoutingMiddleware(runtime, limit=5)],
+    middleware=[CapabilityRoutingMiddleware(CapabilityRoutingConfig(runtime=runtime, limit=5))],
     system_prompt="You are a support assistant. Use the tools to answer.",
 )
 result = await agent.ainvoke(

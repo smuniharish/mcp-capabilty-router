@@ -6,7 +6,7 @@ Two extension points, one database:
   that points at the database sees the same capabilities: one process can refresh
   while others only retrieve.
 - `PostgresStateStore` implements refresh-engine's `StateStore`, keeping the
-  fingerprints of each server's capabilities. `MCPRuntime(state_store_factory=...)`
+  fingerprints of each server's capabilities. `RuntimeConfig(state_store_factory=...)`
   gives every server its own store, partitioned by server ID, so a restarted
   process knows what it already stored and a refresh writes only what changed.
 
@@ -38,6 +38,10 @@ from mcp_capability_router import (
     CapabilityType,
     MCPRuntime,
     RefreshPolicy,
+    RegisterServerRequest,
+    RetrieveRequest,
+    RuntimeConfig,
+    ServerRequest,
 )
 
 SCHEMA = """
@@ -206,31 +210,39 @@ async def main() -> None:
 
         def runtime() -> MCPRuntime:
             return MCPRuntime(
-                registry=PostgresRegistry(pool),
-                state_store_factory=lambda server_id: PostgresStateStore(pool, server_id),
+                RuntimeConfig(
+                    registry=PostgresRegistry(pool),
+                    state_store_factory=lambda server_id: PostgresStateStore(pool, server_id),
+                )
             )
 
         policy = RefreshPolicy(on_register=True)
         async with runtime() as refresher:
-            await refresher.register_mcp("billing", billing_server(), refresh=policy)
+            await refresher.register(
+                RegisterServerRequest(server_id="billing", target=billing_server(), refresh=policy)
+            )
             stored = await pool.fetchval(
                 "SELECT count(*) FROM mcp_refresh_state WHERE server_id = 'billing'"
             )
             print(f"refreshing process stored {stored} fingerprints")
 
             async with runtime() as reader:
-                await reader.register_mcp("billing", billing_server())
-                [match] = await reader.retrieve("refund an invoice", limit=1)
+                await reader.register(
+                    RegisterServerRequest(server_id="billing", target=billing_server())
+                )
+                [match] = await reader.retrieve(RetrieveRequest(query="refund an invoice", limit=1))
                 print(f"another process retrieves: {match.capability_id}")
 
         async with runtime() as restarted:
-            await restarted.register_mcp("billing", billing_server())
-            result = await restarted.refresh_server("billing")
+            await restarted.register(
+                RegisterServerRequest(server_id="billing", target=billing_server())
+            )
+            result = (await restarted.refresh())["billing"]
             print(
                 f"after a restart, a refresh finds {result.unchanged_count} unchanged and "
                 f"{result.added_count + result.modified_count} new or modified capabilities"
             )
-            await restarted.unregister_server("billing")
+            await restarted.unregister(ServerRequest(server_id="billing"))
     print("cleaned up")
 
 

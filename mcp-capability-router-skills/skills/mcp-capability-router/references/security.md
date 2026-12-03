@@ -7,23 +7,28 @@
   none of them.
 - Sharing is explicit: a durable registry or a shared circuit-breaker factory passed
   to several runtimes. Share only within one trust boundary.
-- Scope agents to the servers they need with `route_tools(..., server_id=...)`,
-  or `CapabilityRoutingMiddleware(runtime, server_id=...)` from
+- Scope agents to the servers they need with `RouteToolsRequest(server_id=...)`,
+  or `CapabilityRoutingConfig(runtime=runtime, server_id=...)` from
   `mcp_capability_router.integrations.langchain`.
 - A gateway from `as_mcp_server` can call every registered tool: serve it over
   HTTP only behind authentication.
 
 ## Credentials
 
-- Pass credentials through the target, such as `Client(url, auth=token)` or
-  `StreamableHttpTransport(url, headers=...)`, or read them in an adapter factory:
+- Pass credentials through the target or its `client_options`, such as
+  `client_options={"auth": token}` or `StreamableHttpTransport(url, headers=...)`,
+  or read them in an adapter factory:
 
 ```python
 def crm_adapter() -> FastMCPAdapter:
-    return FastMCPAdapter(Client("https://crm.example.com/mcp", auth=vault.token("crm")))
+    return FastMCPAdapter(
+        FastMCPConfig(
+            target="https://crm.example.com/mcp", client_options={"auth": vault.token("crm")}
+        )
+    )
 
 
-await runtime.register_server("crm", crm_adapter)
+await runtime.register(RegisterServerRequest(server_id="crm", adapter_factory=crm_adapter))
 ```
 
 - Never put credentials in tool arguments, prompts, capability metadata, or logs.
@@ -49,8 +54,8 @@ async def read_only(context: OperationContext, call_next: Callable[[], Awaitable
   IDs for servers you do not control.
 - Require human approval for destructive tools with LangChain's
   `HumanInTheLoopMiddleware` and a checkpointer.
-- Bound runaway agents with `max_concurrency`, `rate_limiter`, and
-  `operation_timeout`.
+- Bound runaway agents with `RuntimeConfig.max_concurrency`, and the policy's
+  `max_concurrency`, `rate_limiter`, and `operation_timeout`.
 
 ## Untrusted content
 

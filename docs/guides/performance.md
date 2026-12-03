@@ -52,17 +52,17 @@ misses, and keep intervals long as a safety net.
 lifetime. Avoid calling `reconnect` or recreating runtimes per request; create runtimes
 per tenant and reuse them.
 
-**Size the concurrency limit.** `max_concurrency` bounds the operations in flight
+**Size the concurrency limit.** `RuntimeConfig.max_concurrency` bounds the operations in flight
 across all servers. Raise it for many fast servers; lower it to protect slow ones, or
-limit them separately with an interceptor.
+limit them separately with `ResiliencePolicy.max_concurrency`.
 
 **Set timeouts.** A server that stops answering holds a concurrency slot until the
-operation times out. `operation_timeout` frees it.
+operation times out. `ResiliencePolicy.operation_timeout` frees it.
 
 **Embed once.** With an embedder, `LoomRetriever` embeds each capability once and
 again only when its text changes. Keep one retriever per runtime, and size
-`max_documents` to your catalog, so that capabilities are not evicted and embedded
-again. Give it a `data_dir` or a durable vector store so that a restarted process
+`LoomRetrieverConfig.max_documents` to your catalog, so that capabilities are not evicted and embedded
+again. Give it `EngineResources` with a `data_dir`, or a durable vector store, so that a restarted process
 does not embed its catalog again.
 
 **Cold start.** The RetrievalLoom engine starts with the first query, and takes a

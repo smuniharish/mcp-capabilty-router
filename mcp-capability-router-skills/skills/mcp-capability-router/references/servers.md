@@ -2,8 +2,10 @@
 
 ## Register a server
 
-`register_mcp(server_id, target, *, refresh=None)` accepts anything a
-`fastmcp.Client` accepts:
+`register(RegisterServerRequest(server_id=..., target=..., refresh=..., resilience=...))`
+connects through FastMCP to anything a `fastmcp.Client` accepts. `client_options`
+(such as `auth`, `timeout`, `roots`, `sampling_handler`) go to every client the
+runtime creates for the target:
 
 | Target | Connects to |
 | --- | --- |
@@ -15,27 +17,44 @@
 | `fastmcp.Client(...)` | A client with its own `auth`, `timeout`, or `message_handler`. |
 
 ```python
-from fastmcp import Client
 from fastmcp.client.transports import NpxStdioTransport
 
-from mcp_capability_router import MCPRuntime, RefreshPolicy
+from mcp_capability_router import (
+    MCPRuntime,
+    RefreshPolicy,
+    RegisterServerRequest,
+    ResiliencePolicy,
+    RuntimeConfig,
+)
 
-async with MCPRuntime(resilience=ResiliencePolicy(operation_timeout=30)) as runtime:
+config = RuntimeConfig(resilience=ResiliencePolicy(operation_timeout=30))
+async with MCPRuntime(config) as runtime:
     policy = RefreshPolicy(on_register=True)
-    await runtime.register_mcp(
-        "docs", Client("https://docs.example.com/mcp", auth=token), refresh=policy
+    await runtime.register(
+        RegisterServerRequest(
+            server_id="docs",
+            target="https://docs.example.com/mcp",
+            client_options={"auth": token},
+            refresh=policy,
+        )
     )
-    await runtime.register_mcp(
-        "files",
-        NpxStdioTransport("@modelcontextprotocol/server-filesystem", ["/data"]),
-        refresh=policy,
+    await runtime.register(
+        RegisterServerRequest(
+            server_id="files",
+            target=NpxStdioTransport("@modelcontextprotocol/server-filesystem", ["/data"]),
+            refresh=policy,
+        )
     )
 ```
+
+Give exactly one of `target` and `adapter_factory`; `client_options` need a target
+that is not a prebuilt `fastmcp.Client`. Either mistake raises
+`pydantic.ValidationError`.
 
 ## Server IDs
 
 - 1 to 64 letters, digits, hyphens, or underscores, starting with a letter or digit;
-  `ConfigurationError` otherwise.
+  `pydantic.ValidationError` otherwise.
 - Unique per runtime; registering an ID twice raises `ConfigurationError`.
 - Prefer hyphens to underscores: routed tool names are `<server_id>_<tool>`, and IDs
   such as `crm` and `crm_eu` make some names ambiguous.
@@ -46,11 +65,12 @@ async with MCPRuntime(resilience=ResiliencePolicy(operation_timeout=30)) as runt
 
 - Registration stores a factory and connects to nothing. The first operation creates
   the adapter and opens its session, which then stays open.
-- `connect(server_id)` opens it now, for example to fail fast at startup.
+- `connect(ServerRequest(server_id=...))` opens it now, for example to fail fast at
+  startup.
 - A lost connection discards the adapter; the next operation reconnects.
-  `reconnect(server_id)` forces a new adapter.
-- `unregister_server(server_id)` stops automatic refreshes, closes the connection, and
-  removes the server's capabilities.
+  `reconnect(ServerRequest(server_id=...))` forces a new adapter.
+- `unregister(ServerRequest(server_id=...))` stops automatic refreshes, closes the
+  connection, and removes the server's capabilities.
 
 ## Results of FastMCPAdapter
 
@@ -71,9 +91,12 @@ Subclass the `MCPAdapter` ABC (`connect`, `close`, `list_tools`,
 MCP SDK types for listings, and register a factory:
 
 ```python
-await runtime.register_server("catalog", lambda: CatalogAdapter(base_url))
+await runtime.register(
+    RegisterServerRequest(server_id="catalog", adapter_factory=lambda: CatalogAdapter(base_url))
+)
 ```
 
 The factory runs on first use and after every reconnect, so it can read fresh
 credentials. Raise the router's exceptions so that failures are classified. To change
-one behavior of FastMCP servers, subclass `FastMCPAdapter`.
+one behavior of FastMCP servers, subclass `FastMCPAdapter`, built from
+`FastMCPConfig(target=..., client_options=...)`.

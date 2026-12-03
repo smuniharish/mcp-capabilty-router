@@ -16,8 +16,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
+from retrievalloom import Components
 
-from mcp_capability_router import Embedder, LoomRetriever, Tool
+from mcp_capability_router import Embedder, LoomRetriever, LoomRetrieverConfig, Tool
 
 if TYPE_CHECKING:
     from retrievalloom.contracts.models import RerankerABC
@@ -69,7 +70,12 @@ async def test_requests_find_tools_that_share_no_words(
     models: tuple[Embedder, RerankerABC], rerank: bool
 ) -> None:
     embedder, reranker = models
-    retriever = LoomRetriever(embedder=embedder, reranker=reranker if rerank else None)
+    retriever = LoomRetriever(
+        LoomRetrieverConfig(
+            embedder=embedder,
+            components=Components(reranker=reranker) if rerank else None,
+        )
+    )
     try:
         for request, expected in REQUESTS.items():
             [best] = await retriever.retrieve(request, CATALOG, limit=1)

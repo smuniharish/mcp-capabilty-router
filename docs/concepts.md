@@ -31,12 +31,13 @@ capability is kept in `metadata["meta"]`.
 
 ## Servers and adapters
 
-A server is registered under an ID with an **adapter factory**. The adapter is the
-connection to the server: `FastMCPAdapter` reaches every server that FastMCP can
-reach, over Streamable HTTP, SSE, stdio, or in process. `register_mcp` is a shortcut
-for registering a `FastMCPAdapter`.
+A server is registered under an ID with a `RegisterServerRequest` that gives either a
+FastMCP **target** or an **adapter factory**. The adapter is the connection to the
+server: `FastMCPAdapter` reaches every server that FastMCP can reach, over Streamable
+HTTP, SSE, stdio, or in process, and a target is connected through one. An adapter
+factory creates any `MCPAdapter`.
 
-Connections are lazy: the factory is called when an operation first needs the
+Connections are lazy: the adapter is created when an operation first needs the
 server, and again after `reconnect` or a lost connection. A refresh policy with
 `on_register` opens the connection during registration.
 
@@ -70,9 +71,9 @@ with no model and no service. Give it an `Embedder` to rank by meaning as well, 
 reranker to reorder the matches, and RetrievalLoom stores, such as a Qdrant server,
 to share the index between processes.
 
-`MCPRuntime.retrieve` ranks the capabilities that are already known.
-`MCPRuntime.query` refreshes the servers that allow it when nothing matches, then
-ranks again. `MCPRuntime.route_tools` queries tools and returns them as `RoutedTool`s,
+`MCPRuntime.retrieve` ranks the capabilities that are already known. When nothing
+matches, it refreshes the servers that allow it, then ranks again.
+`MCPRuntime.route_tools` retrieves tools and returns them as `RoutedTool`s,
 ready for any agent framework to show a model and to call.
 
 ## Integrations and the gateway
@@ -119,9 +120,9 @@ among its operations:
 
 A runtime owns everything it creates: connections, background refreshes, schedulers,
 and circuit breakers. Nothing is shared between runtimes unless you configure it, for
-example by passing the same durable registry to several runtimes.
+example by pointing the registries of several runtimes at the same database.
 
 Closing the runtime stops automatic refreshes, closes every connection, and closes the
 registry. Capabilities stored in an external registry stay there, so another process
-can keep routing to them. `unregister_server` closes one server and removes its
+can keep routing to them. `unregister` closes one server and removes its
 capabilities.

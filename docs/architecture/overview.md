@@ -42,7 +42,7 @@ or a query miss can trigger discovery when the configured refresh policy permits
 
 **Isolation by ownership.** A runtime owns its servers, connections, registry, caches,
 circuit breakers, and background tasks. Nothing is shared between runtimes unless the
-application passes the same durable registry or circuit storage to them.
+application points them at the same durable registry or circuit storage.
 
 **Classified failures.** Every failure is mapped to a category. The category decides
 whether an operation is retried and whether it counts toward a circuit breaker, so a

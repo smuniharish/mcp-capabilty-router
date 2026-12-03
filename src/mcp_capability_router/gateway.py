@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import base64
 import importlib.util
-from collections.abc import Sequence
-from typing import TYPE_CHECKING, Annotated, Any, Literal
+from collections.abc import Mapping, Sequence
+from typing import TYPE_CHECKING, Annotated, Any, Literal, Self
 
 from fastmcp import FastMCP
 from fastmcp.client.client import CallToolResult
@@ -21,16 +21,23 @@ from fastmcp.server.transforms.search.base import BaseSearchTransform
 from fastmcp.tools.base import Tool as MCPTool
 from fastmcp.tools.base import ToolResult
 from mcp import types
-from pydantic import PrivateAttr
+from pydantic import PrivateAttr, model_validator
 
-from ._internal.naming import qualified_tool_name, validate_positive
+from ._internal.model import FrozenModel, NonEmptyText, PositiveInt
+from ._internal.naming import qualified_tool_name
 from .errors import ConfigurationError, MCPCapabilityRouterError
+from .inputs import (
+    CapabilityRequest,
+    ExecuteRequest,
+    PromptRequest,
+    ResolveToolRequest,
+    RetrieveRequest,
+)
 from .models import Capability, CapabilityType, Prompt, Resource, Tool
+from .runtime import MCPRuntime
 
 if TYPE_CHECKING:
     from fastmcp.utilities.versions import VersionSpec
-
-    from .runtime import MCPRuntime
 
 type GatewayMode = Literal["search", "catalog", "code"]
 """What an MCP client sees of the gateway's tools.
@@ -91,7 +98,9 @@ class _GatewayTool(MCPTool):
         """Call the tool through the runtime."""
         capability_id = _capability_id(self.meta)
         try:
-            result = await self._runtime.execute(str(capability_id), arguments)
+            result = await self._runtime.execute(
+                ExecuteRequest(capability_id=str(capability_id), arguments=arguments)
+            )
         except (MCPCapabilityRouterError, TimeoutError) as error:
             raise ToolError(_describe(error)) from error
         if isinstance(result, CallToolResult):
@@ -126,7 +135,9 @@ class _GatewayResource(MCPResource):
         """Read the resource through the runtime."""
         capability_id = _capability_id(self.meta)
         try:
-            result = await self._runtime.read_resource(str(capability_id))
+            result = await self._runtime.read_resource(
+                CapabilityRequest(capability_id=str(capability_id))
+            )
         except (MCPCapabilityRouterError, TimeoutError) as error:
             raise ResourceError(_describe(error)) from error
         if not isinstance(result, Sequence) or isinstance(result, str | bytes):
@@ -173,7 +184,9 @@ class _GatewayPrompt(MCPPrompt):
         capability_id = _capability_id(self.meta)
         values = {key: str(value) for key, value in (arguments or {}).items()}
         try:
-            result = await self._runtime.get_prompt(str(capability_id), values)
+            result = await self._runtime.get_prompt(
+                PromptRequest(capability_id=str(capability_id), arguments=values)
+            )
         except (MCPCapabilityRouterError, TimeoutError) as error:
             raise PromptError(_describe(error)) from error
         if isinstance(result, types.GetPromptResult):
@@ -232,7 +245,7 @@ class RouterProvider(Provider):
         version: VersionSpec | None = None,  # noqa: ARG002 - one version per tool
     ) -> MCPTool | None:
         try:
-            tool = await self._runtime.resolve_tool(name)
+            tool = await self._runtime.resolve_tool(ResolveToolRequest(name=name))
         except MCPCapabilityRouterError as error:
             raise ToolError(_describe(error)) from error
         return _GatewayTool.build(self._runtime, tool.capability) if tool is not None else None
@@ -289,13 +302,39 @@ class _Ranker:
         }
         if not by_id:
             return []
-        matches = await self._runtime.query(
-            query,
-            type=CapabilityType.TOOL,
-            limit=min(self._limit, len(by_id)),
-            where=lambda capability: capability.capability_id in by_id,
+        matches = await self._runtime.retrieve(
+            RetrieveRequest(
+                query=query,
+                type=CapabilityType.TOOL,
+                limit=min(self._limit, len(by_id)),
+                where=lambda capability: capability.capability_id in by_id,
+            )
         )
         return [by_id[match.capability_id] for match in matches]
+
+
+class RouterSearchConfig(FrozenModel):
+    """How `RouterSearchTransform` ranks tools.
+
+    Raises:
+        pydantic.ValidationError: If a value is invalid, or `search_options`
+            sets `max_results`.
+    """
+
+    runtime: MCPRuntime
+    """The runtime whose retriever ranks the tools."""
+
+    max_results: PositiveInt = 5
+    """The maximum number of tools per search."""
+
+    search_options: Mapping[str, Any] = {}
+    """Options of FastMCP's `BaseSearchTransform`, such as `always_visible`,
+    `search_tool_name`, `call_tool_name`, or `search_result_serializer`."""
+
+    @model_validator(mode="after")
+    def _own_limit(self) -> Self:
+        _reject(self.search_options, "search_options", "max_results")
+        return self
 
 
 class RouterSearchTransform(BaseSearchTransform):
@@ -306,17 +345,16 @@ class RouterSearchTransform(BaseSearchTransform):
     calls a found tool; tools also stay callable by name.
     """
 
-    def __init__(self, runtime: MCPRuntime, *, max_results: int = 5, **options: Any) -> None:
-        """Rank with `runtime`, returning at most `max_results` tools per search.
+    def __init__(self, config: RouterSearchConfig) -> None:
+        """Rank tools as `config` describes."""
+        super().__init__(max_results=config.max_results, **config.search_options)
+        self._config = config
+        self._rank = _Ranker(config.runtime, config.max_results)
 
-        Args:
-            runtime: The runtime whose retriever ranks the tools.
-            max_results: The maximum number of tools per search.
-            **options: Options of FastMCP's `BaseSearchTransform`, such as
-                `always_visible` or `search_tool_name`.
-        """
-        super().__init__(max_results=max_results, **options)
-        self._rank = _Ranker(runtime, max_results)
+    @property
+    def config(self) -> RouterSearchConfig:
+        """The configuration of the transform."""
+        return self._config
 
     def _make_search_tool(self) -> MCPTool:
         transform = self
@@ -339,20 +377,87 @@ class RouterSearchTransform(BaseSearchTransform):
         return await self._rank(tools, query)
 
 
-def build_server(
-    runtime: MCPRuntime,
-    *,
-    name: str,
-    mode: GatewayMode,
-    max_results: int,
-    **server_options: Any,
-) -> FastMCP:
+class GatewayConfig(FrozenModel):
+    """The FastMCP server that `MCPRuntime.as_mcp_server` builds.
+
+    Example:
+        ```python
+        server = runtime.as_mcp_server(
+            GatewayConfig(
+                mode="search",
+                max_results=8,
+                search_options={"always_visible": ["docs_search"]},
+                server_options={"instructions": "Search for a tool, then call it."},
+            )
+        )
+        ```
+
+    Raises:
+        pydantic.ValidationError: If a value is invalid, options are given for
+            another mode, or the options set what the configuration sets.
+    """
+
+    name: NonEmptyText = "mcp-capability-router"
+    """The server name that clients see."""
+
+    mode: GatewayMode = "search"
+    """What clients see of the tools; see `GatewayMode`."""
+
+    max_results: PositiveInt = 5
+    """The maximum number of tools per search, in search and code mode."""
+
+    search_options: Mapping[str, Any] = {}
+    """Search mode: options of FastMCP's `BaseSearchTransform`, such as
+    `always_visible`, `search_tool_name`, `call_tool_name`, or
+    `search_result_serializer`."""
+
+    code_mode_options: Mapping[str, Any] = {}
+    """Code mode: options of FastMCP's `CodeMode`, such as `sandbox_provider`,
+    `execute_tool_name`, `execute_description`, `max_tool_calls`, or
+    `wall_clock_timeout_secs`."""
+
+    server_options: Mapping[str, Any] = {}
+    """Options of `fastmcp.FastMCP`, such as `instructions`, `auth`, `middleware`,
+    `lifespan`, extra `providers`, or extra `transforms`, which run after the
+    gateway's own."""
+
+    @model_validator(mode="after")
+    def _options_fit(self) -> Self:
+        if self.search_options and self.mode != "search":
+            msg = "search_options apply only to search mode"
+            raise ValueError(msg)
+        if self.code_mode_options and self.mode != "code":
+            msg = "code_mode_options apply only to code mode"
+            raise ValueError(msg)
+        _reject(self.search_options, "search_options", "max_results")
+        _reject(self.code_mode_options, "code_mode_options", "discovery_tools")
+        _reject(self.server_options, "server_options", "name")
+        return self
+
+
+def _reject(options: Mapping[str, Any], field: str, *keys: str) -> None:
+    taken = sorted(set(keys) & set(options))
+    if taken:
+        msg = f"{field} cannot set {', '.join(taken)}; the configuration sets it"
+        raise ValueError(msg)
+
+
+def build_server(runtime: MCPRuntime, config: GatewayConfig) -> FastMCP:
     """Build the gateway server; see `MCPRuntime.as_mcp_server`."""
-    validate_positive("max_results", max_results)
-    transforms = list(server_options.pop("transforms", None) or ())
-    if mode == "search":
-        transforms.insert(0, RouterSearchTransform(runtime, max_results=max_results))
-    elif mode == "code":
+    options = dict(config.server_options)
+    transforms = list(options.pop("transforms", None) or ())
+    if config.mode == "search":
+        transforms.insert(
+            0,
+            RouterSearchTransform(
+                RouterSearchConfig(
+                    runtime=runtime,
+                    max_results=config.max_results,
+                    search_options=config.search_options,
+                )
+            ),
+        )
+    elif config.mode == "code":
         if importlib.util.find_spec("pydantic_monty") is None:
             msg = (
                 'code mode needs the codemode extra: pip install "mcp-capability-router[codemode]"'
@@ -364,13 +469,14 @@ def build_server(
             0,
             CodeMode(
                 discovery_tools=[
-                    Search(search_fn=_Ranker(runtime, max_results), default_limit=max_results),
+                    Search(
+                        search_fn=_Ranker(runtime, config.max_results),
+                        default_limit=config.max_results,
+                    ),
                     GetSchemas(),
-                ]
+                ],
+                **config.code_mode_options,
             ),
         )
-    elif mode != "catalog":
-        msg = f"mode must be 'search', 'catalog', or 'code', got {mode!r}"
-        raise ConfigurationError(msg)
-    providers = [RouterProvider(runtime), *(server_options.pop("providers", None) or ())]
-    return FastMCP(name, providers=providers, transforms=transforms, **server_options)
+    providers = [RouterProvider(runtime), *(options.pop("providers", None) or ())]
+    return FastMCP(config.name, providers=providers, transforms=transforms, **options)

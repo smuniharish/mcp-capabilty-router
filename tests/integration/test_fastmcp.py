@@ -12,19 +12,29 @@ from fastmcp import Client, FastMCP
 from fastmcp.client.client import CallToolResult
 from mcp import types
 from mcp.shared.exceptions import MCPError
+from pydantic import ValidationError
 from refresh_engine import RefreshMode, RefreshStatus
 
 from mcp_capability_router import (
+    CapabilityRequest,
+    ExecuteRequest,
     FastMCPAdapter,
+    FastMCPConfig,
     HealthState,
     InvalidRequestError,
     MCPAdapter,
     MCPRuntime,
+    PromptRequest,
     RefreshError,
     RefreshPolicy,
+    RefreshServersRequest,
+    RegisterServerRequest,
     ResiliencePolicy,
     Resource,
+    RetrieveRequest,
+    RuntimeConfig,
     ServerConnectionError,
+    ServerRequest,
     ToolExecutionError,
 )
 from tests.support import capability_ids, demo_server
@@ -35,7 +45,7 @@ if TYPE_CHECKING:
 
 @pytest.fixture
 async def adapter() -> AsyncIterator[FastMCPAdapter]:
-    instance = FastMCPAdapter(demo_server())
+    instance = FastMCPAdapter(FastMCPConfig(target=demo_server()))
     await instance.connect()
     yield instance
     await instance.close()
@@ -46,6 +56,26 @@ class TestFastMCPAdapter:
         assert isinstance(adapter, MCPAdapter)
         assert isinstance(adapter.client, Client)
         await adapter.connect()
+
+    async def test_uses_a_prebuilt_client_as_is(self) -> None:
+        client = Client(demo_server())
+        assert FastMCPAdapter(FastMCPConfig(target=client)).client is client
+
+    async def test_passes_client_options_to_the_client(self) -> None:
+        with pytest.raises(TypeError, match="not_an_option"):
+            FastMCPAdapter(FastMCPConfig(target=demo_server(), client_options={"not_an_option": 1}))
+
+    async def test_config_rejects_client_options_for_a_prebuilt_client(self) -> None:
+        with pytest.raises(ValidationError, match=r"prebuilt fastmcp\.Client"):
+            FastMCPConfig(target=Client(demo_server()), client_options={"timeout": 5})
+        with pytest.raises(ValidationError, match=r"prebuilt fastmcp\.Client"):
+            RegisterServerRequest(
+                server_id="demo", target=Client(demo_server()), client_options={"timeout": 5}
+            )
+        with pytest.raises(ValidationError):
+            FastMCPConfig(target=demo_server(), extra=1)  # type: ignore[call-arg]
+        with pytest.raises(ValidationError):
+            FastMCPConfig(target=42)  # type: ignore[arg-type]
 
     async def test_lists_metadata_only(self, adapter: FastMCPAdapter) -> None:
         tools = await adapter.list_tools()
@@ -91,7 +121,7 @@ class TestFastMCPAdapter:
         async def call_tool(*args: Any, **kwargs: Any) -> CallToolResult:
             return CallToolResult(content=[], structured_content=None, meta=None, is_error=True)
 
-        adapter = FastMCPAdapter(demo_server())
+        adapter = FastMCPAdapter(FastMCPConfig(target=demo_server()))
         adapter._client = SimpleNamespace(call_tool=call_tool)  # type: ignore[assignment]
         with pytest.raises(ToolExecutionError) as raised:
             await adapter.call_tool("broken", {})
@@ -105,7 +135,7 @@ class TestFastMCPAdapter:
             """Return the arguments."""
             return {"config": config, "timeout": timeout, "name": name}
 
-        adapter = FastMCPAdapter(server)
+        adapter = FastMCPAdapter(FastMCPConfig(target=server))
         await adapter.connect()
         arguments = {"config": {"replicas": 3}, "timeout": "x", "name": "n"}
         result = await adapter.call_tool("apply", arguments)
@@ -125,7 +155,7 @@ class TestFastMCPAdapter:
         async def tools() -> list[types.Tool]:
             raise MCPError(types.INVALID_PARAMS, "bad cursor")
 
-        adapter = FastMCPAdapter(demo_server())
+        adapter = FastMCPAdapter(FastMCPConfig(target=demo_server()))
         adapter._client = SimpleNamespace(  # type: ignore[assignment]
             server_capabilities=types.ServerCapabilities(tools=None),
             list_tools=tools,
@@ -142,7 +172,7 @@ class TestFastMCPAdapter:
 
     async def test_reloads_tool_definitions_after_reconnecting(self) -> None:
         server = demo_server()
-        adapter = FastMCPAdapter(Client(server))
+        adapter = FastMCPAdapter(FastMCPConfig(target=Client(server)))
         await adapter.connect()
         await adapter.list_tools()
         await adapter.call_tool("add", {"a": 1, "b": 1})
@@ -154,7 +184,7 @@ class TestFastMCPAdapter:
         await adapter.close()
 
     async def test_session_is_shared_across_tasks(self) -> None:
-        adapter = FastMCPAdapter(demo_server())
+        adapter = FastMCPAdapter(FastMCPConfig(target=demo_server()))
         await asyncio.create_task(adapter.connect())
         results = await asyncio.gather(
             *(adapter.call_tool("add", {"a": index, "b": index}) for index in range(5))
@@ -167,10 +197,14 @@ class TestFastMCPAdapter:
 class TestRuntimeWithFastMCP:
     async def test_full_routing_flow(self) -> None:
         async with MCPRuntime() as runtime:
-            await runtime.register_mcp(
-                "demo", demo_server(), refresh=RefreshPolicy(on_register=True)
+            await runtime.register(
+                RegisterServerRequest(
+                    server_id="demo",
+                    target=demo_server(),
+                    refresh=RefreshPolicy(on_register=True),
+                )
             )
-            capabilities = await runtime.retrieve("", limit=10)
+            capabilities = await runtime.retrieve(RetrieveRequest(query="", limit=10))
             assert capability_ids(capabilities) == [
                 "demo:prompt:summarize",
                 "demo:resource:resource://images/pixel",
@@ -178,44 +212,85 @@ class TestRuntimeWithFastMCP:
                 "demo:tool:add",
                 "demo:tool:fail",
             ]
-            [best] = await runtime.retrieve("add two numbers", limit=1)
+            [best] = await runtime.retrieve(RetrieveRequest(query="add two numbers", limit=1))
             assert best.capability_id == "demo:tool:add"
             assert best.tags == frozenset({"math"})
             assert best.metadata["annotations"] == {"read_only_hint": True}
-            message = await runtime.execute("demo:tool:add", {"a": 20, "b": 22})
+            message = await runtime.execute(
+                ExecuteRequest(capability_id="demo:tool:add", arguments={"a": 20, "b": 22})
+            )
             assert message.structured_content == {"result": 42}
             with pytest.raises(ToolExecutionError):
-                await runtime.execute("demo:tool:fail", {"reason": "nope"})
-            assert await runtime.health("demo") is HealthState.HEALTHY
-            readme = await runtime.resolve("demo:resource:resource://notes/readme")
+                await runtime.execute(
+                    ExecuteRequest(capability_id="demo:tool:fail", arguments={"reason": "nope"})
+                )
+            assert await runtime.health(ServerRequest(server_id="demo")) is HealthState.HEALTHY
+            readme = await runtime.resolve(
+                CapabilityRequest(capability_id="demo:resource:resource://notes/readme")
+            )
             assert isinstance(readme, Resource)
             assert readme.mime_type == "text/markdown"
-            [contents] = await runtime.read_resource(readme.capability_id)
+            [contents] = await runtime.read_resource(
+                CapabilityRequest(capability_id=readme.capability_id)
+            )
             assert contents.text == "# Hello"
-            rendered = await runtime.get_prompt("demo:prompt:summarize", {"topic": "MCP"})
+            rendered = await runtime.get_prompt(
+                PromptRequest(capability_id="demo:prompt:summarize", arguments={"topic": "MCP"})
+            )
             assert rendered.messages[0].content.text.startswith("Summarize MCP")
+
+    async def test_client_options_configure_the_client_of_each_connection(self) -> None:
+        async with MCPRuntime() as runtime:
+            await runtime.register(
+                RegisterServerRequest(
+                    server_id="demo",
+                    target=demo_server(),
+                    client_options={"timeout": 30},
+                )
+            )
+            await runtime.connect(ServerRequest(server_id="demo"))
+            [result] = (await runtime.refresh(RefreshServersRequest(server_ids=("demo",)))).values()
+            assert result.status is RefreshStatus.SUCCESS
+            message = await runtime.execute(
+                ExecuteRequest(capability_id="demo:tool:add", arguments={"a": 1, "b": 2})
+            )
+            assert message.structured_content == {"result": 3}
 
     async def test_refresh_follows_server_changes(self) -> None:
         server = demo_server()
+        demo = RefreshServersRequest(server_ids=("demo",))
         async with MCPRuntime() as runtime:
-            await runtime.register_mcp("demo", server, refresh=RefreshPolicy(on_register=True))
+            await runtime.register(
+                RegisterServerRequest(
+                    server_id="demo", target=server, refresh=RefreshPolicy(on_register=True)
+                )
+            )
 
             def subtract(a: int, b: int) -> int:
                 """Subtract two integers."""
                 return a - b
 
             server.add_tool(subtract)
-            result = await runtime.refresh_server("demo")
+            result = (await runtime.refresh(demo))["demo"]
             assert (result.status, result.added_count) == (RefreshStatus.SUCCESS, 1)
-            message = await runtime.execute("demo:tool:subtract", {"a": 5, "b": 3})
+            message = await runtime.execute(
+                ExecuteRequest(capability_id="demo:tool:subtract", arguments={"a": 5, "b": 3})
+            )
             assert message.structured_content == {"result": 2}
-            result = await runtime.refresh_server("demo", mode=RefreshMode.FULL)
+            full = demo.model_copy(update={"mode": RefreshMode.FULL})
+            result = (await runtime.refresh(full))["demo"]
             assert result.refreshed_count == 6
 
     async def test_unreachable_servers_fail_with_connection_errors(self) -> None:
-        async with MCPRuntime(resilience=ResiliencePolicy(operation_timeout=30)) as runtime:
-            await runtime.register_mcp("offline", "http://127.0.0.1:9/mcp")
-            with pytest.raises(RefreshError) as raised:
-                await runtime.refresh_server("offline")
-            assert isinstance(raised.value.__cause__, ServerConnectionError)
-            assert await runtime.health("offline") is HealthState.DEGRADED
+        config = RuntimeConfig(resilience=ResiliencePolicy(operation_timeout=30))
+        async with MCPRuntime(config) as runtime:
+            await runtime.register(
+                RegisterServerRequest(server_id="offline", target="http://127.0.0.1:9/mcp")
+            )
+            with pytest.raises(ExceptionGroup) as raised:
+                await runtime.refresh(RefreshServersRequest(server_ids=("offline",)))
+            [error] = raised.value.exceptions
+            assert isinstance(error, RefreshError)
+            assert isinstance(error.__cause__, ServerConnectionError)
+            health = await runtime.health(ServerRequest(server_id="offline"))
+            assert health is HealthState.DEGRADED

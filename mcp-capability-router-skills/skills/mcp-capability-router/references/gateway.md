@@ -1,8 +1,9 @@
 # Gateway
 
-`runtime.as_mcp_server(name, *, mode="search", max_results=5, **server_options)`
+`runtime.as_mcp_server(GatewayConfig(name=..., mode="search", max_results=5, ...))`
 returns a FastMCP server that serves every registered server through the
 runtime, so resilience, interceptors, caching, and metrics apply to every client.
+Without a configuration it uses `GatewayConfig()`.
 
 | Mode | Client sees |
 | --- | --- |
@@ -15,7 +16,9 @@ Resources and prompts are listed in every mode.
 ```python
 from fastmcp import Client
 
-gateway = runtime.as_mcp_server("support-gateway", max_results=3)
+from mcp_capability_router import GatewayConfig
+
+gateway = runtime.as_mcp_server(GatewayConfig(name="support-gateway", max_results=3))
 async with Client(gateway) as client:  # in process
     found = await client.call_tool("search_tools", {"query": "refund an invoice"})
     result = await client.call_tool(
@@ -26,11 +29,13 @@ await gateway.run_async(transport="http", host="127.0.0.1", port=8000)  # served
 ```
 
 - `server_options` go to `FastMCP`: `instructions`, `transforms` (such as
-  `Namespace`), `providers`, auth, and so on.
+  `Namespace`), `providers`, auth, and so on. `search_options` go to the search
+  transform and `code_mode_options` to code mode.
 - Serve over HTTP only behind authentication; the gateway can call every
   registered tool. Prefer one gateway per trust boundary.
 - Code mode raises `ConfigurationError` without the `codemode` extra. Treat the
   sandbox as defense in depth, not as authorization: keep write policies in
   interceptors.
-- Building blocks: `RouterProvider` (the runtime's capabilities as FastMCP
-  components) and `RouterSearchTransform` (search mode).
+- Building blocks: `RouterProvider(runtime)` (the runtime's capabilities as FastMCP
+  components) and `RouterSearchTransform(RouterSearchConfig(runtime=runtime))`
+  (search mode).

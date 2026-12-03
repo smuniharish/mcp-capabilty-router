@@ -12,7 +12,14 @@ from typing import Any
 
 from mcp import types
 
-from mcp_capability_router import CapabilityType, MCPAdapter, MCPRuntime
+from mcp_capability_router import (
+    CapabilityType,
+    ExecuteRequest,
+    MCPAdapter,
+    MCPRuntime,
+    RegisterServerRequest,
+    RetrieveRequest,
+)
 
 DOMAINS = ("files", "issues", "invoices", "emails", "calendars")
 VERBS = ("list", "read", "create", "update", "delete")
@@ -62,19 +69,22 @@ class GeneratedServer(MCPAdapter):
 async def main() -> None:
     async with MCPRuntime() as runtime:
         for number in range(20):
-            await runtime.register_server(
-                f"server-{number:02}", functools.partial(GeneratedServer, number)
+            await runtime.register(
+                RegisterServerRequest(
+                    server_id=f"server-{number:02}",
+                    adapter_factory=functools.partial(GeneratedServer, number),
+                )
             )
         results = await runtime.refresh()
         total = sum(result.added_count for result in results.values())
         print(f"{len(results)} servers, {total:,} capabilities")
 
         matches = await runtime.retrieve(
-            "delete invoices in shard 44", type=CapabilityType.TOOL, limit=3
+            RetrieveRequest(query="delete invoices in shard 44", type=CapabilityType.TOOL, limit=3)
         )
         for match in matches:
             print(f"  {match.capability_id}")
-        print(await runtime.execute(matches[0].capability_id))
+        print(await runtime.execute(ExecuteRequest(capability_id=matches[0].capability_id)))
 
 
 if __name__ == "__main__":

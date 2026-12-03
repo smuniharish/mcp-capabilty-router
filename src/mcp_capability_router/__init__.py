@@ -9,7 +9,8 @@ conformance tests in `mcp_capability_router.testing`.
 import logging
 
 from ._internal.version import VERSION
-from .adapters import FastMCPAdapter, FastMCPTarget
+from .adapters import FastMCPAdapter, FastMCPConfig, FastMCPTarget
+from .config import RuntimeConfig, StateStoreFactory
 from .contracts import (
     AdapterFactory,
     CallNext,
@@ -44,8 +45,33 @@ from .errors import (
     ServerUnavailableError,
     ToolExecutionError,
 )
-from .gateway import GatewayMode, RouterProvider, RouterSearchTransform
-from .interceptors import InMemoryResultCacheStore, ResultCacheStore, ToolResultCache
+from .gateway import (
+    GatewayConfig,
+    GatewayMode,
+    RouterProvider,
+    RouterSearchConfig,
+    RouterSearchTransform,
+)
+from .inputs import (
+    CapabilityFilter,
+    CapabilityRequest,
+    ExecuteRequest,
+    PromptRequest,
+    RefreshServersRequest,
+    RegisterServerRequest,
+    ResolveToolRequest,
+    RetrieveRequest,
+    RouteToolsRequest,
+    ServerRequest,
+    ToolFilter,
+    ToolRequest,
+)
+from .interceptors import (
+    InMemoryResultCacheStore,
+    ResultCacheStore,
+    ToolResultCache,
+    ToolResultCacheConfig,
+)
 from .models import (
     Capability,
     CapabilityType,
@@ -54,9 +80,10 @@ from .models import (
     PromptArgument,
     Resource,
     Tool,
+    capability_server_id,
     make_capability_id,
 )
-from .otel import TracingMode
+from .otel import OpenTelemetryConfig, TracingMode
 from .refresh import RefreshEventSource, RefreshPolicy
 from .registry import InMemoryRegistry
 from .resilience import (
@@ -65,8 +92,8 @@ from .resilience import (
     categorize_failure,
     is_retryable,
 )
-from .retrieval import Embedder, LoomRetriever, document_text
-from .runtime import CapabilityFilter, MCPRuntime, StateStoreFactory
+from .retrieval import Embedder, LoomRetriever, LoomRetrieverConfig, document_text
+from .runtime import MCPRuntime
 from .tools import RoutedTool
 
 __version__ = VERSION
@@ -82,6 +109,7 @@ __all__ = [
     "CapabilityFilter",
     "CapabilityNotFoundError",
     "CapabilityRegistry",
+    "CapabilityRequest",
     "CapabilityRetriever",
     "CapabilityType",
     "CapabilityTypeError",
@@ -89,9 +117,12 @@ __all__ = [
     "ConfigurationError",
     "DiscoveryError",
     "Embedder",
+    "ExecuteRequest",
     "FailureCategory",
     "FastMCPAdapter",
+    "FastMCPConfig",
     "FastMCPTarget",
+    "GatewayConfig",
     "GatewayMode",
     "HealthState",
     "InMemoryRegistry",
@@ -101,37 +132,52 @@ __all__ = [
     "InterceptorLike",
     "InvalidRequestError",
     "LoomRetriever",
+    "LoomRetrieverConfig",
     "MCPAdapter",
     "MCPCapabilityRouterError",
     "MCPRuntime",
+    "OpenTelemetryConfig",
     "Operation",
     "OperationContext",
     "Prompt",
     "PromptArgument",
+    "PromptRequest",
     "PromptRetrievalError",
     "ProtocolError",
     "RateLimitError",
     "RefreshError",
     "RefreshEventSource",
     "RefreshPolicy",
+    "RefreshServersRequest",
+    "RegisterServerRequest",
     "ResiliencePolicy",
+    "ResolveToolRequest",
     "Resource",
     "ResourceReadError",
     "ResultCacheStore",
+    "RetrieveRequest",
+    "RouteToolsRequest",
     "RoutedTool",
     "RouterProvider",
+    "RouterSearchConfig",
     "RouterSearchTransform",
     "RuntimeClosedError",
+    "RuntimeConfig",
     "ServerConnectionError",
     "ServerError",
     "ServerNotFoundError",
+    "ServerRequest",
     "ServerUnavailableError",
     "StateStoreFactory",
     "Tool",
     "ToolExecutionError",
+    "ToolFilter",
+    "ToolRequest",
     "ToolResultCache",
+    "ToolResultCacheConfig",
     "TracingMode",
     "__version__",
+    "capability_server_id",
     "categorize_failure",
     "document_text",
     "is_retryable",

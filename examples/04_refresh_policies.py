@@ -9,7 +9,13 @@ import asyncio
 from common import crm_server
 from refresh_engine import EventKind, RefreshEvent, TagSelector
 
-from mcp_capability_router import MCPRuntime, RefreshPolicy
+from mcp_capability_router import (
+    MCPRuntime,
+    RefreshPolicy,
+    RefreshServersRequest,
+    RegisterServerRequest,
+    RetrieveRequest,
+)
 
 
 async def main() -> None:
@@ -22,14 +28,16 @@ async def main() -> None:
             refreshed.set()
 
     async with MCPRuntime() as runtime:
-        await runtime.register_mcp(
-            "crm",
-            server,
-            refresh=RefreshPolicy(
-                on_query_miss=True, change_events=changes, event_handlers=(on_event,)
-            ),
+        await runtime.register(
+            RegisterServerRequest(
+                server_id="crm",
+                target=server,
+                refresh=RefreshPolicy(
+                    on_query_miss=True, change_events=changes, event_handlers=(on_event,)
+                ),
+            )
         )
-        matches = await runtime.query("search customers", limit=1)
+        matches = await runtime.retrieve(RetrieveRequest(query="search customers", limit=1))
         print(f"query miss refreshed the server: {matches[0].capability_id}")
 
         def merge_customers(source_id: str, target_id: str) -> str:
@@ -40,18 +48,21 @@ async def main() -> None:
         refreshed.clear()
         await changes.put("tools changed")
         await refreshed.wait()
-        [merge] = await runtime.retrieve("merge two customers", limit=1)
+        [merge] = await runtime.retrieve(RetrieveRequest(query="merge two customers", limit=1))
         print(f"change event discovered: {merge.capability_id}")
 
-        result = await runtime.refresh_server("crm", selector=TagSelector("tool", key="type"))
+        results = await runtime.refresh(
+            RefreshServersRequest(server_ids=("crm",), selector=TagSelector("tool", key="type"))
+        )
+        result = results["crm"]
         print(
             f"tools only: status={result.status} mode={result.request.mode} "
             f"refreshed={result.refreshed_count}"
         )
-        result = await runtime.refresh_server("crm", resource_ids=[merge.capability_id])
-        print(f"one capability: refreshed={result.refreshed_count}")
-        result = await runtime.refresh_server("crm")
-        print(f"nothing changed: unchanged={result.unchanged_count}")
+        results = await runtime.refresh(RefreshServersRequest(resource_ids={merge.capability_id}))
+        print(f"one capability: refreshed={results['crm'].refreshed_count}")
+        results = await runtime.refresh()
+        print(f"nothing changed: unchanged={results['crm'].unchanged_count}")
 
 
 if __name__ == "__main__":

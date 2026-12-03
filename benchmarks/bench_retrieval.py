@@ -23,7 +23,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from mcp_capability_router import Embedder, LoomRetriever, Tool
+from mcp_capability_router import Embedder, LoomRetriever, LoomRetrieverConfig, Tool
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -73,7 +73,7 @@ def model_embedder() -> Embedder | None:
 
 async def run(embedder: Embedder | None, size: int) -> tuple[float, float, float]:
     candidates = catalog(size)
-    retriever = LoomRetriever(embedder=embedder, max_documents=size)
+    retriever = LoomRetriever(LoomRetrieverConfig(embedder=embedder, max_documents=size))
     try:
         started = time.perf_counter()
         await retriever.retrieve(QUERIES[0], candidates[:1], limit=10)

@@ -17,7 +17,7 @@ from __future__ import annotations
 import asyncio
 import heapq
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Self, cast
 
 try:
     from langchain.agents.middleware import (
@@ -44,6 +44,7 @@ except ImportError as error:  # pragma: no cover - only without the extra
     raise ImportError(msg) from error
 
 from fastmcp.client.client import CallToolResult
+from langchain_core.documents import BaseDocumentCompressor
 from mcp.types import (
     AudioContent,
     BlobResourceContents,
@@ -53,25 +54,28 @@ from mcp.types import (
     ResourceLink,
     TextContent,
 )
+from pydantic import InstanceOf, model_validator
 
-from ..._internal.naming import validate_limit, validate_positive, validate_server_id
+from ..._internal.model import Flag, FrozenModel, PositiveInt, ServerId
 from ...contracts import CapabilityRetriever
 from ...errors import ConfigurationError, InvalidRequestError, MCPCapabilityRouterError
+from ...inputs import ResolveToolRequest, RouteToolsRequest, ToolFilter
 from ...retrieval import Embedder, document_text
+from ...runtime import MCPRuntime
 from ...tools import RoutedTool
 
 if TYPE_CHECKING:
     from fastmcp import Client
-    from langchain_core.documents import BaseDocumentCompressor
     from langgraph.types import Command
 
-    from ...models import Capability, Tool
-    from ...runtime import MCPRuntime
+    from ...models import Capability
 
 __all__ = [
+    "CapabilityRoutingConfig",
     "CapabilityRoutingMiddleware",
     "LangChainEmbedder",
     "VectorStoreRetriever",
+    "VectorStoreRetrieverConfig",
     "mcp_client_tools",
     "to_langchain_tool",
 ]
@@ -132,7 +136,7 @@ class _MCPTool(StructuredTool):
         return (), {"arguments": arguments}
 
 
-def to_langchain_tool(tool: RoutedTool, *, name: str | None = None) -> StructuredTool:
+def to_langchain_tool(tool: RoutedTool) -> StructuredTool:
     """Return a LangChain tool that calls `tool` through its runtime.
 
     The tool message content holds LangChain content blocks converted from the
@@ -143,8 +147,7 @@ def to_langchain_tool(tool: RoutedTool, *, name: str | None = None) -> Structure
 
     Args:
         tool: The routed tool, from `MCPRuntime.route_tools`, `resolve_tool`, or
-            `tool`.
-        name: The name shown to the model; `tool.name` by default.
+            `tool`. Its `name` is the name shown to the model.
 
     Raises:
         ConfigurationError: If `tool` is not a `RoutedTool`.
@@ -161,7 +164,7 @@ def to_langchain_tool(tool: RoutedTool, *, name: str | None = None) -> Structure
         return _content_and_artifact(result)
 
     return _MCPTool(
-        name=name or tool.name,
+        name=tool.name,
         description=tool.description,
         args_schema=dict(tool.input_schema),
         coroutine=call,
@@ -227,6 +230,31 @@ def _latest_user_text(messages: Sequence[AnyMessage]) -> str:
     return ""
 
 
+class CapabilityRoutingConfig(FrozenModel):
+    """Which tools `CapabilityRoutingMiddleware` routes, and from which runtime.
+
+    Raises:
+        pydantic.ValidationError: If a value is invalid.
+    """
+
+    runtime: MCPRuntime
+    """The runtime that routes and calls the tools."""
+
+    limit: PositiveInt = 5
+    """The maximum number of routed tools per model call."""
+
+    server_id: ServerId | None = None
+    """Route only the tools of this server."""
+
+    where: ToolFilter | None = None
+    """Route only the tools for which it returns `True`, for example
+    `lambda tool: not tool.destructive` to keep tools that the server marks as
+    destructive away from the model."""
+
+    include_unhealthy: Flag = False
+    """Also route tools of servers whose circuit is open."""
+
+
 class CapabilityRoutingMiddleware(AgentMiddleware):
     """Gives a LangChain agent only the MCP tools that are relevant to each turn.
 
@@ -253,41 +281,23 @@ class CapabilityRoutingMiddleware(AgentMiddleware):
         agent = create_agent(
             model,
             tools=[],
-            middleware=[CapabilityRoutingMiddleware(runtime, limit=5)],
+            middleware=[
+                CapabilityRoutingMiddleware(CapabilityRoutingConfig(runtime=runtime, limit=5))
+            ],
         )
         result = await agent.ainvoke({"messages": [{"role": "user", "content": "..."}]})
         ```
     """
 
-    def __init__(
-        self,
-        runtime: MCPRuntime,
-        *,
-        limit: int = 5,
-        server_id: str | None = None,
-        where: Callable[[Tool], bool] | None = None,
-    ) -> None:
-        """Create the middleware.
-
-        Args:
-            runtime: The runtime that routes and calls the tools.
-            limit: The maximum number of routed tools per model call.
-            server_id: Route only the tools of this server.
-            where: Route only the tools for which it returns `True`, for example
-                `lambda tool: not tool.destructive` to keep tools that the server
-                marks as destructive away from the model.
-
-        Raises:
-            ConfigurationError: If `limit`, `server_id`, or `where` is invalid.
-        """
+    def __init__(self, config: CapabilityRoutingConfig) -> None:
+        """Route tools as `config` describes."""
         super().__init__()
-        self._runtime = runtime
-        self._limit = validate_limit(limit)
-        self._server_id = validate_server_id(server_id) if server_id is not None else None
-        if where is not None and not callable(where):
-            msg = f"where {where!r} is not callable"
-            raise ConfigurationError(msg)
-        self._where = where
+        self._config = config
+
+    @property
+    def config(self) -> CapabilityRoutingConfig:
+        """The configuration of the middleware."""
+        return self._config
 
     async def awrap_model_call(
         self,
@@ -300,8 +310,14 @@ class CapabilityRoutingMiddleware(AgentMiddleware):
             present = {tool.name for tool in request.tools if isinstance(tool, BaseTool)}
             routed = [
                 to_langchain_tool(tool)
-                for tool in await self._runtime.route_tools(
-                    query, server_id=self._server_id, limit=self._limit, where=self._where
+                for tool in await self._config.runtime.route_tools(
+                    RouteToolsRequest(
+                        query=query,
+                        server_id=self._config.server_id,
+                        limit=self._config.limit,
+                        where=self._config.where,
+                        include_unhealthy=self._config.include_unhealthy,
+                    )
                 )
                 if tool.name not in present
             ]
@@ -319,8 +335,10 @@ class CapabilityRoutingMiddleware(AgentMiddleware):
             return await handler(request)
         name = request.tool_call["name"]
         try:
-            tool = await self._runtime.resolve_tool(
-                name, server_id=self._server_id, where=self._where
+            tool = await self._config.runtime.resolve_tool(
+                ResolveToolRequest(
+                    name=name, server_id=self._config.server_id, where=self._config.where
+                )
             )
         except InvalidRequestError as error:
             return ToolMessage(
@@ -342,7 +360,9 @@ class LangChainEmbedder(Embedder):
         from langchain_openai import OpenAIEmbeddings
 
         retriever = LoomRetriever(
-            embedder=LangChainEmbedder(OpenAIEmbeddings(model="text-embedding-3-small"))
+            LoomRetrieverConfig(
+                embedder=LangChainEmbedder(OpenAIEmbeddings(model="text-embedding-3-small"))
+            )
         )
         ```
     """
@@ -376,6 +396,42 @@ def _capability_id(document: Document) -> str:
     return str(document.metadata.get("capability_id") or document.id or "")
 
 
+class VectorStoreRetrieverConfig(FrozenModel):
+    """The vector store, embeddings, and reranker of `VectorStoreRetriever`.
+
+    Raises:
+        pydantic.ValidationError: If a value is invalid, or neither `embeddings`
+            nor `vector_store` is given.
+    """
+
+    embeddings: Embeddings | None = None
+    """The embedding model of the default `InMemoryVectorStore`; ignored with a
+    `vector_store`, which embeds with its own."""
+
+    vector_store: VectorStore | None = None
+    """Where the capability vectors are stored; an `InMemoryVectorStore` of
+    `embeddings` when `None`. The retriever adds, replaces, and deletes documents
+    whose IDs are capability IDs, so give it a store, or a collection, of its own."""
+
+    reranker: InstanceOf[BaseDocumentCompressor] | None = None
+    """A document compressor that re-ranks the matches, such as a cross-encoder."""
+
+    fetch_k: PositiveInt = 20
+    """Number of matches handed to the reranker; ignored without one."""
+
+    max_documents: PositiveInt = 50_000
+    """Number of capability vectors to keep. When exceeded, the vectors of the
+    capabilities seen least recently are dropped; the candidates of the current
+    query are always kept."""
+
+    @model_validator(mode="after")
+    def _has_a_store(self) -> Self:
+        if self.embeddings is None and self.vector_store is None:
+            msg = "give embeddings or a vector_store"
+            raise ValueError(msg)
+        return self
+
+
 class VectorStoreRetriever(CapabilityRetriever):
     """Ranks capabilities by semantic similarity in any LangChain vector store.
 
@@ -390,61 +446,32 @@ class VectorStoreRetriever(CapabilityRetriever):
 
     Example:
         ```python
-        from langchain_openai import OpenAIEmbeddings
         from langchain_postgres import PGVectorStore
 
-        retriever = VectorStoreRetriever(vector_store=PGVectorStore.create_sync(...))
-        runtime = MCPRuntime(retriever=retriever)
+        retriever = VectorStoreRetriever(
+            VectorStoreRetrieverConfig(vector_store=await PGVectorStore.create(...))
+        )
+        runtime = MCPRuntime(RuntimeConfig(retriever=retriever))
         ```
     """
 
-    def __init__(
-        self,
-        embeddings: Embeddings | None = None,
-        *,
-        vector_store: VectorStore | None = None,
-        reranker: BaseDocumentCompressor | None = None,
-        fetch_k: int = 20,
-        max_documents: int = 50_000,
-    ) -> None:
-        """Create a retriever.
-
-        Args:
-            embeddings: The embedding model; the `embeddings` of `vector_store`
-                when `None`.
-            vector_store: Where the capability vectors are stored; an
-                `InMemoryVectorStore` of `embeddings` when `None`. The retriever
-                adds, replaces, and deletes documents whose IDs are capability IDs,
-                so give it a store, or a collection, of its own.
-            reranker: An optional document compressor that re-ranks the matches.
-            fetch_k: Number of matches handed to the reranker; ignored without one.
-            max_documents: Number of capability vectors to keep. When exceeded, the
-                vectors of the capabilities seen least recently are dropped; the
-                candidates of the current query are always kept.
-
-        Raises:
-            ConfigurationError: If neither `embeddings` nor `vector_store` is
-                given, or an argument is invalid.
-        """
-        self._fetch_k = validate_positive("fetch_k", fetch_k)
-        self._max_documents = validate_positive("max_documents", max_documents)
-        if vector_store is not None and not isinstance(vector_store, VectorStore):
-            msg = f"vector_store {vector_store!r} does not subclass VectorStore"
-            raise ConfigurationError(msg)
-        if embeddings is not None and not isinstance(embeddings, Embeddings):
-            msg = f"embeddings {embeddings!r} does not subclass Embeddings"
-            raise ConfigurationError(msg)
-        if vector_store is None:
-            if embeddings is None:
-                msg = "VectorStoreRetriever needs embeddings or a vector_store"
-                raise ConfigurationError(msg)
-            vector_store = InMemoryVectorStore(embeddings)
-        self._store = vector_store
-        self._reranker = reranker
+    def __init__(self, config: VectorStoreRetrieverConfig) -> None:
+        """Rank capabilities as `config` describes."""
+        self._config = config
+        self._store: VectorStore = (
+            config.vector_store
+            if config.vector_store is not None
+            else InMemoryVectorStore(cast("Embeddings", config.embeddings))
+        )
         self._texts: dict[str, str] = {}
         self._seen: dict[str, int] = {}
         self._queries = 0
         self._lock = asyncio.Lock()
+
+    @property
+    def config(self) -> VectorStoreRetrieverConfig:
+        """The configuration of the retriever."""
+        return self._config
 
     @property
     def vector_store(self) -> VectorStore:
@@ -454,20 +481,16 @@ class VectorStoreRetriever(CapabilityRetriever):
     async def retrieve(
         self, query: str, candidates: Sequence[Capability], *, limit: int
     ) -> list[Capability]:
-        """Return at most `limit` of `candidates`, most similar to `query` first.
-
-        Raises:
-            ConfigurationError: If `limit` is not a positive integer.
-        """
-        validate_limit(limit)
+        """Return at most `limit` of `candidates`, most similar to `query` first."""
         if not candidates:
             return []
         await self._index(candidates)
         by_id = {capability.capability_id: capability for capability in candidates}
-        k = max(limit, self._fetch_k) if self._reranker is not None else limit
+        reranker = self._config.reranker
+        k = max(limit, self._config.fetch_k) if reranker is not None else limit
         documents = await self._search(query, by_id, k)
-        if self._reranker is not None:
-            documents = await self._reranker.acompress_documents(documents, query)
+        if reranker is not None:
+            documents = await reranker.acompress_documents(documents, query)
         ranked = (by_id.get(_capability_id(document)) for document in documents)
         return [capability for capability in ranked if capability is not None][:limit]
 
@@ -513,7 +536,7 @@ class VectorStoreRetriever(CapabilityRetriever):
             # leaves the retriever as it was.
             for capability_id in texts:
                 self._seen[capability_id] = self._queries
-            overflow = len(self._texts) - self._max_documents
+            overflow = len(self._texts) - self._config.max_documents
             if overflow > 0:
                 idle = [key for key, seen in self._seen.items() if seen < self._queries]
                 stale = heapq.nsmallest(overflow, idle, key=self._seen.__getitem__)

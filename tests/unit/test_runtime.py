@@ -5,28 +5,41 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 import pytest
+import refresh_engine
 from mcp import types
 from purgatory import AsyncCircuitBreakerFactory
-from refresh_engine import RefreshMode, RefreshStatus, TriggerSource
+from pydantic import ValidationError
+from refresh_engine import RefreshMode, RefreshRequest, RefreshStatus, TagSelector, TriggerSource
 
 from mcp_capability_router import (
     Capability,
     CapabilityNotFoundError,
+    CapabilityRequest,
     CapabilityTypeError,
     ConfigurationError,
+    ExecuteRequest,
     HealthState,
     InMemoryRegistry,
     InvalidRequestError,
     LoomRetriever,
     MCPRuntime,
+    PromptRequest,
     RefreshError,
     RefreshPolicy,
+    RefreshServersRequest,
+    RegisterServerRequest,
     ResiliencePolicy,
+    ResolveToolRequest,
+    RetrieveRequest,
     RoutedTool,
+    RouteToolsRequest,
     RuntimeClosedError,
+    RuntimeConfig,
     ServerConnectionError,
     ServerNotFoundError,
+    ServerRequest,
     Tool,
+    ToolRequest,
 )
 from tests.support import (
     FakeAdapter,
@@ -38,7 +51,12 @@ from tests.support import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Iterable, Mapping
+    from collections.abc import AsyncIterator, Callable, Iterable, Mapping
+
+    from mcp_capability_router import MCPAdapter
+
+
+ON_REGISTER = RefreshPolicy(on_register=True)
 
 
 def catalog() -> FakeAdapter:
@@ -58,16 +76,44 @@ def catalog() -> FakeAdapter:
     )
 
 
+def broken() -> FakeAdapter:
+    adapter = catalog()
+    adapter.failures["list_tools"] = [ServerConnectionError("down")]
+    return adapter
+
+
 class Factory:
     """Creates adapters on demand and remembers them."""
 
-    def __init__(self, make: type[FakeAdapter] | None = None) -> None:
+    def __init__(self) -> None:
         self.adapters: list[FakeAdapter] = []
-        self._make = make or catalog
 
     def __call__(self) -> FakeAdapter:
-        self.adapters.append(self._make())
+        self.adapters.append(catalog())
         return self.adapters[-1]
+
+
+async def register(
+    runtime: MCPRuntime,
+    server_id: str,
+    factory: Callable[[], MCPAdapter] | None = None,
+    **fields: Any,
+) -> None:
+    await runtime.register(
+        RegisterServerRequest(server_id=server_id, adapter_factory=factory or Factory(), **fields)
+    )
+
+
+def request(server_id: str) -> ServerRequest:
+    return ServerRequest(server_id=server_id)
+
+
+def retrieve(query: str, **fields: Any) -> RetrieveRequest:
+    return RetrieveRequest(query=query, **fields)
+
+
+def execute(capability_id: str, arguments: Mapping[str, Any] | None = None) -> ExecuteRequest:
+    return ExecuteRequest(capability_id=capability_id, arguments=arguments or {})
 
 
 @pytest.fixture
@@ -79,59 +125,52 @@ async def runtime() -> AsyncIterator[MCPRuntime]:
 class TestConstruction:
     @pytest.mark.parametrize("argument", ["registry", "retriever", "metrics"])
     def test_rejects_objects_without_the_contract(self, argument: str) -> None:
-        with pytest.raises(ConfigurationError, match="does not subclass"):
-            MCPRuntime(**{argument: object()})  # type: ignore[arg-type]
+        fields: dict[str, Any] = {argument: object()}
+        with pytest.raises(ValidationError, match=argument):
+            RuntimeConfig(**fields)
 
     async def test_defaults_and_custom_collaborators(self) -> None:
         async with MCPRuntime() as default:
             assert isinstance(default.registry, InMemoryRegistry)
             assert isinstance(default.retriever, LoomRetriever)
+            assert default.config == RuntimeConfig()
             assert default.servers == ()
             assert not default.closed
         assert default.closed
         registry, retriever = InMemoryRegistry(), LoomRetriever()
-        async with MCPRuntime(registry=registry, retriever=retriever) as custom:
+        config = RuntimeConfig(registry=registry, retriever=retriever)
+        async with MCPRuntime(config) as custom:
             assert custom.registry is registry
             assert custom.retriever is retriever
+            assert custom.config is config
 
 
 class TestRegistration:
     async def test_registration_is_lazy(self, runtime: MCPRuntime) -> None:
         factory = Factory()
-        await runtime.register_server("crm", factory)
+        await register(runtime, "crm", factory)
         assert runtime.servers == ("crm",)
         assert factory.adapters == []
         assert await runtime.registry.list() == []
 
-    async def test_rejects_invalid_registrations(self, runtime: MCPRuntime) -> None:
-        with pytest.raises(ConfigurationError, match="invalid server ID"):
-            await runtime.register_server("bad id", Factory())
-        with pytest.raises(ConfigurationError, match="not callable"):
-            await runtime.register_server("crm", object())  # type: ignore[arg-type]
-        with pytest.raises(ConfigurationError, match="RefreshPolicy"):
-            await runtime.register_server("crm", Factory(), refresh=object())  # type: ignore[arg-type]
-        await runtime.register_server("crm", Factory())
+    async def test_rejects_taken_ids(self, runtime: MCPRuntime) -> None:
+        await register(runtime, "crm")
         with pytest.raises(ConfigurationError, match="already registered"):
-            await runtime.register_server("crm", Factory())
+            await register(runtime, "crm")
 
     async def test_refresh_on_register(self, runtime: MCPRuntime) -> None:
-        await runtime.register_server("crm", Factory(), refresh=RefreshPolicy(on_register=True))
+        await register(runtime, "crm", refresh=ON_REGISTER)
         assert len(await runtime.registry.list()) == 4
 
     async def test_failed_refresh_on_register_undoes_the_registration(
         self, runtime: MCPRuntime
     ) -> None:
-        def broken() -> FakeAdapter:
-            adapter = catalog()
-            adapter.failures["list_tools"] = [ServerConnectionError("down")]
-            return adapter
-
         with pytest.raises(RefreshError) as raised:
-            await runtime.register_server("crm", broken, refresh=RefreshPolicy(on_register=True))
+            await register(runtime, "crm", broken, refresh=ON_REGISTER)
         assert isinstance(raised.value.__cause__, ServerConnectionError)
         assert raised.value.result.status is RefreshStatus.FAILED
         assert runtime.servers == ()
-        await runtime.register_server("crm", Factory())
+        await register(runtime, "crm")
 
     async def test_cleanup_failures_are_logged_without_hiding_the_error(
         self, caplog: pytest.LogCaptureFixture
@@ -140,94 +179,111 @@ class TestRegistration:
             async def remove_server(self, server_id: str) -> None:
                 raise OSError("disk full")
 
-        def broken() -> FakeAdapter:
-            adapter = catalog()
-            adapter.failures["list_tools"] = [ServerConnectionError("down")]
-            return adapter
-
-        async with MCPRuntime(registry=StickyRegistry()) as runtime:
+        async with MCPRuntime(RuntimeConfig(registry=StickyRegistry())) as runtime:
             with (
                 caplog.at_level(logging.ERROR, logger="mcp_capability_router"),
                 pytest.raises(RefreshError),
             ):
-                await runtime.register_server(
-                    "crm", broken, refresh=RefreshPolicy(on_register=True)
-                )
+                await register(runtime, "crm", broken, refresh=ON_REGISTER)
         assert "failed registration of server 'crm'" in caplog.text
 
     async def test_unregister_forgets_capabilities_and_closes(self, runtime: MCPRuntime) -> None:
         factory = Factory()
-        await runtime.register_server("crm", factory)
-        await runtime.refresh_server("crm")
-        await runtime.unregister_server("crm")
+        await register(runtime, "crm", factory, refresh=ON_REGISTER)
+        await runtime.unregister(request("crm"))
         assert runtime.servers == ()
         assert await runtime.registry.list() == []
         assert factory.adapters[0].closes == 1
         with pytest.raises(ServerNotFoundError):
-            await runtime.unregister_server("crm")
+            await runtime.unregister(request("crm"))
 
     async def test_connect_and_reconnect(self, runtime: MCPRuntime) -> None:
         factory = Factory()
-        await runtime.register_server("crm", factory)
-        await runtime.connect("crm")
-        await runtime.connect("crm")
+        await register(runtime, "crm", factory)
+        await runtime.connect(request("crm"))
+        await runtime.connect(request("crm"))
         assert len(factory.adapters) == 1
-        await runtime.reconnect("crm")
+        await runtime.reconnect(request("crm"))
         assert len(factory.adapters) == 2
         assert factory.adapters[0].closes == 1
         with pytest.raises(ServerNotFoundError):
-            await runtime.connect("other")
+            await runtime.connect(request("other"))
 
 
 class TestRefresh:
-    async def test_refresh_server_reconciles_the_registry(self, runtime: MCPRuntime) -> None:
+    async def test_refresh_reconciles_the_registry(self, runtime: MCPRuntime) -> None:
         factory = Factory()
-        await runtime.register_server("crm", factory)
-        result = await runtime.refresh_server("crm")
+        await register(runtime, "crm", factory)
+        result = (await runtime.refresh(RefreshServersRequest(server_ids=("crm",))))["crm"]
         assert (result.status, result.added_count) == (RefreshStatus.SUCCESS, 4)
         assert result.request.trigger is TriggerSource.MANUAL
-        adapter = factory.adapters[0]
-        adapter.tools = [mcp_tool("search", "Search records and files")]
-        result = await runtime.refresh_server("crm", mode=RefreshMode.FULL)
-        assert (result.modified_count, result.deleted_count) == (1, 1)
+        factory.adapters[0].tools = [mcp_tool("search", "Search records and files")]
+        results = await runtime.refresh(
+            RefreshServersRequest(server_ids=("crm",), mode=RefreshMode.FULL)
+        )
+        assert (results["crm"].modified_count, results["crm"].deleted_count) == (1, 1)
         assert "crm:tool:delete" not in capability_ids(await runtime.registry.list())
 
     async def test_targeted_refreshes(self, runtime: MCPRuntime) -> None:
-        from refresh_engine import TagSelector
-
-        await runtime.register_server("crm", Factory())
-        result = await runtime.refresh_server("crm", resource_ids=["crm:tool:search"])
-        assert (result.request.mode, result.refreshed_count) == (
+        await register(runtime, "crm")
+        results = await runtime.refresh(
+            RefreshServersRequest(resource_ids=frozenset({"crm:tool:search"}))
+        )
+        assert list(results) == ["crm"]
+        assert (results["crm"].request.mode, results["crm"].refreshed_count) == (
             RefreshMode.TARGETED,
             1,
         )
-        result = await runtime.refresh_server("crm", selector=TagSelector("tool", key="type"))
-        assert result.refreshed_count == 2
-        with pytest.raises(ConfigurationError):
-            await runtime.refresh_server("crm", mode=RefreshMode.TARGETED)
+        results = await runtime.refresh(
+            RefreshServersRequest(server_ids=("crm",), selector=TagSelector("tool", key="type"))
+        )
+        assert results["crm"].refreshed_count == 2
+
+    async def test_resource_ids_are_grouped_per_server(self, runtime: MCPRuntime) -> None:
+        await register(runtime, "crm")
+        await register(runtime, "erp")
+        await register(runtime, "idle")
+        results = await runtime.refresh(
+            RefreshServersRequest(
+                resource_ids=frozenset(
+                    {"crm:tool:search", "crm:tool:delete", "erp:prompt:summarize"}
+                ),
+                correlation_id="job-1",
+            )
+        )
+        assert sorted(results) == ["crm", "erp"]
+        assert results["crm"].request.resource_ids == {"crm:tool:search", "crm:tool:delete"}
+        assert results["erp"].request.resource_ids == {"erp:prompt:summarize"}
+        assert results["crm"].request.correlation_id == "job-1"
+        assert sorted(capability_ids(await runtime.registry.list())) == [
+            "crm:tool:delete",
+            "crm:tool:search",
+            "erp:prompt:summarize",
+        ]
+        with pytest.raises(ServerNotFoundError):
+            await runtime.refresh(
+                RefreshServersRequest(resource_ids=frozenset({"missing:tool:search"}))
+            )
 
     async def test_failed_discovery_raises_with_its_cause(self, runtime: MCPRuntime) -> None:
         factory = Factory()
-        await runtime.register_server("crm", factory)
-        await runtime.connect("crm")
+        await register(runtime, "crm", factory)
+        await runtime.connect(request("crm"))
         factory.adapters[0].failures["list_prompts"] = [ValueError("listing failed")]
-        with pytest.raises(RefreshError, match="refresh of server 'crm' failed") as raised:
-            await runtime.refresh_server("crm")
-        assert isinstance(raised.value.__cause__, ValueError)
+        with pytest.raises(ExceptionGroup) as raised:
+            await runtime.refresh(RefreshServersRequest(server_ids=("crm",)))
+        [error] = raised.value.exceptions
+        assert isinstance(error, RefreshError)
+        assert "refresh of server 'crm' failed" in str(error)
+        assert isinstance(error.__cause__, ValueError)
 
     async def test_refresh_all_servers(self, runtime: MCPRuntime) -> None:
-        await runtime.register_server("a", Factory())
-        await runtime.register_server("b", Factory())
+        await register(runtime, "a")
+        await register(runtime, "b")
         results = await runtime.refresh()
         assert sorted(results) == ["a", "b"]
         assert all(result.status is RefreshStatus.SUCCESS for result in results.values())
-
-        def broken() -> FakeAdapter:
-            adapter = catalog()
-            adapter.failures["list_tools"] = [ServerConnectionError("down")]
-            return adapter
-
-        await runtime.register_server("c", broken)
+        await register(runtime, "c", broken)
         with pytest.raises(ExceptionGroup) as raised:
             await runtime.refresh()
         assert [type(error) for error in raised.value.exceptions] == [RefreshError]
@@ -241,130 +297,145 @@ class TestRefresh:
             adapter.failures["list_tools"] = [Abort()]
             return adapter
 
-        await runtime.register_server("a", aborting)
+        await register(runtime, "a", aborting)
         with pytest.raises(Abort):
             await runtime.refresh()
 
+    async def test_engine_configuration_errors_are_translated(
+        self, runtime: MCPRuntime, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        async def reject(request: RefreshRequest) -> None:
+            raise refresh_engine.ConfigurationError("rejected")
+
+        await register(runtime, "crm")
+        monkeypatch.setattr(runtime._servers["crm"].engine, "refresh", reject)
+        with pytest.raises(ExceptionGroup) as raised:
+            await runtime.refresh()
+        [error] = raised.value.exceptions
+        assert isinstance(error, ConfigurationError)
+        assert isinstance(error.__cause__, refresh_engine.ConfigurationError)
+
     async def test_refresh_of_a_closed_engine(self, runtime: MCPRuntime) -> None:
-        await runtime.register_server("crm", Factory())
+        await register(runtime, "crm")
         server = runtime._servers["crm"]
         await server.engine.close()
-        with pytest.raises(ServerNotFoundError, match="unregistered during the refresh"):
-            await runtime.refresh_server("crm")
+        with pytest.raises(ExceptionGroup) as raised:
+            await runtime.refresh()
+        [error] = raised.value.exceptions
+        assert isinstance(error, ServerNotFoundError)
+        assert "unregistered during the refresh" in str(error)
         await runtime.close()
         with pytest.raises(RuntimeClosedError):
-            await runtime._refresh(server, mode=None, trigger=TriggerSource.MANUAL)
+            await runtime._refresh(server, RefreshRequest())
 
 
 class TestRetrieval:
-    async def test_retrieve_filters_and_validates(self, runtime: MCPRuntime) -> None:
-        await runtime.register_server("crm", Factory(), refresh=RefreshPolicy(on_register=True))
-        assert capability_ids(await runtime.retrieve("search records", limit=1)) == [
+    async def test_retrieve_filters(self, runtime: MCPRuntime) -> None:
+        await register(runtime, "crm", refresh=ON_REGISTER)
+        assert capability_ids(await runtime.retrieve(retrieve("search records", limit=1))) == [
             "crm:tool:search"
         ]
-        assert capability_ids(await runtime.retrieve("guide", type="resource")) == [  # type: ignore[arg-type]
+        assert capability_ids(await runtime.retrieve(retrieve("guide", type="resource"))) == [
             "crm:resource:file:///guide.md"
         ]
-        assert await runtime.retrieve("guide", type="prompt") == []  # type: ignore[arg-type]
+        assert await runtime.retrieve(retrieve("guide", type="prompt")) == []
         with pytest.raises(ServerNotFoundError):
-            await runtime.retrieve("x", server_id="other")
-        with pytest.raises(ConfigurationError):
-            await runtime.retrieve("x", limit=0)
+            await runtime.retrieve(retrieve("x", server_id="other"))
 
-    async def test_query_returns_matches_without_refreshing(self, runtime: MCPRuntime) -> None:
+    async def test_retrieve_returns_matches_without_refreshing(self, runtime: MCPRuntime) -> None:
         factory = Factory()
-        await runtime.register_server(
-            "crm", factory, refresh=RefreshPolicy(on_register=True, on_query_miss=True)
+        await register(
+            runtime, "crm", factory, refresh=RefreshPolicy(on_register=True, on_query_miss=True)
         )
         calls = len(factory.adapters[0].calls)
-        assert capability_ids(await runtime.query("search", limit=1)) == ["crm:tool:search"]
+        assert capability_ids(await runtime.retrieve(retrieve("search", limit=1))) == [
+            "crm:tool:search"
+        ]
         assert len(factory.adapters[0].calls) == calls
 
-    async def test_query_refreshes_policy_and_hinted_servers_on_a_miss(
+    async def test_retrieve_refreshes_policy_and_hinted_servers_on_a_miss(
         self, runtime: MCPRuntime
     ) -> None:
-        await runtime.register_server("a", Factory(), refresh=RefreshPolicy(on_query_miss=True))
-        await runtime.register_server("b", Factory())
-        found = await runtime.query("search", limit=5)
+        await register(runtime, "a", refresh=RefreshPolicy(on_query_miss=True))
+        await register(runtime, "b")
+        found = await runtime.retrieve(retrieve("search", limit=5))
         assert capability_ids(found) == ["a:tool:search"]
-        found = await runtime.query("delete", server_id="b", refresh_servers=["b"])
+        found = await runtime.retrieve(retrieve("delete", server_id="b", refresh_servers=("b",)))
         assert capability_ids(found) == ["b:tool:delete"]
-        assert await runtime.query("nothing matches", server_id="a") == []
-        await runtime.register_server("c", Factory())
-        assert await runtime.query("search", server_id="c") == []
+        assert await runtime.retrieve(retrieve("nothing matches", server_id="a")) == []
+        await register(runtime, "c")
+        assert await runtime.retrieve(retrieve("search", server_id="c")) == []
         with pytest.raises(ServerNotFoundError):
-            await runtime.query("x", refresh_servers=["missing"])
+            await runtime.retrieve(retrieve("x", refresh_servers=("missing",)))
 
-    async def test_query_logs_failed_refreshes(
+    async def test_retrieve_logs_failed_refreshes(
         self, runtime: MCPRuntime, caplog: pytest.LogCaptureFixture
     ) -> None:
-        def broken() -> FakeAdapter:
-            adapter = catalog()
-            adapter.failures["list_tools"] = [ServerConnectionError("down")]
-            return adapter
-
-        await runtime.register_server("crm", broken, refresh=RefreshPolicy(on_query_miss=True))
+        await register(runtime, "crm", broken, refresh=RefreshPolicy(on_query_miss=True))
         with caplog.at_level(logging.WARNING, logger="mcp_capability_router"):
-            assert await runtime.query("search") == []
+            assert await runtime.retrieve(retrieve("search")) == []
         assert "Automatic query refresh of server 'crm' failed" in caplog.text
 
 
 class TestOperations:
     async def test_execute_read_and_render(self, runtime: MCPRuntime) -> None:
         factory = Factory()
-        await runtime.register_server("crm", factory, refresh=RefreshPolicy(on_register=True))
-        assert await runtime.execute("crm:tool:search", {"q": "x"}) == {
+        await register(runtime, "crm", factory, refresh=ON_REGISTER)
+        assert await runtime.execute(execute("crm:tool:search", {"q": "x"})) == {
             "tool": "search",
             "arguments": {"q": "x"},
         }
-        assert await runtime.execute("crm:tool:search") == {
+        assert await runtime.execute(execute("crm:tool:search")) == {
             "tool": "search",
             "arguments": {},
         }
-        assert (
-            await runtime.read_resource("crm:resource:file:///guide.md")
-            == "contents of file:///guide.md"
+        contents = await runtime.read_resource(
+            CapabilityRequest(capability_id="crm:resource:file:///guide.md")
         )
-        rendered = await runtime.get_prompt("crm:prompt:summarize", {"text": "hello"})
+        assert contents == "contents of file:///guide.md"
+        rendered = await runtime.get_prompt(
+            PromptRequest(capability_id="crm:prompt:summarize", arguments={"text": "hello"})
+        )
         assert rendered == "prompt summarize with {'text': 'hello'}"
+        resolved = await runtime.resolve(CapabilityRequest(capability_id="crm:tool:search"))
+        assert isinstance(resolved, Tool)
         assert factory.adapters[0].connects == 1
 
     async def test_type_and_argument_errors(self, runtime: MCPRuntime) -> None:
-        await runtime.register_server("crm", Factory(), refresh=RefreshPolicy(on_register=True))
+        await register(runtime, "crm", refresh=ON_REGISTER)
         with pytest.raises(CapabilityNotFoundError, match="refresh its server first"):
-            await runtime.execute("crm:tool:missing")
+            await runtime.execute(execute("crm:tool:missing"))
         with pytest.raises(CapabilityTypeError, match="is a resource, not a tool"):
-            await runtime.execute("crm:resource:file:///guide.md")
+            await runtime.execute(execute("crm:resource:file:///guide.md"))
         with pytest.raises(CapabilityTypeError, match="not a resource"):
-            await runtime.read_resource("crm:tool:search")
+            await runtime.read_resource(CapabilityRequest(capability_id="crm:tool:search"))
         with pytest.raises(CapabilityTypeError, match="not a prompt"):
-            await runtime.get_prompt("crm:tool:search")
+            await runtime.get_prompt(PromptRequest(capability_id="crm:tool:search"))
         with pytest.raises(InvalidRequestError, match="requires the arguments"):
-            await runtime.get_prompt("crm:prompt:summarize")
-        with pytest.raises(InvalidRequestError, match="must be strings"):
-            await runtime.get_prompt("crm:prompt:summarize", {"text": 3})  # type: ignore[dict-item]
+            await runtime.get_prompt(PromptRequest(capability_id="crm:prompt:summarize"))
 
     async def test_lost_connections_reconnect_on_next_use(self, runtime: MCPRuntime) -> None:
         factory = Factory()
-        await runtime.register_server("crm", factory, refresh=RefreshPolicy(on_register=True))
+        await register(runtime, "crm", factory, refresh=ON_REGISTER)
         factory.adapters[0].failures["call_tool"] = [ServerConnectionError("lost")]
         with pytest.raises(ServerConnectionError):
-            await runtime.execute("crm:tool:search")
+            await runtime.execute(execute("crm:tool:search"))
         assert factory.adapters[0].closes == 1
-        await runtime.execute("crm:tool:search")
+        await runtime.execute(execute("crm:tool:search"))
         assert len(factory.adapters) == 2
 
     async def test_tool(self, runtime: MCPRuntime) -> None:
-        await runtime.register_server("crm", Factory(), refresh=RefreshPolicy(on_register=True))
-        routed = await runtime.tool("crm:tool:search")
+        await register(runtime, "crm", refresh=ON_REGISTER)
+        routed = await runtime.tool(ToolRequest(capability_id="crm:tool:search"))
         assert (routed.name, routed.description) == ("search", "Search records")
         assert (routed.capability_id, routed.server_id) == ("crm:tool:search", "crm")
         assert routed.input_schema == {"type": "object", "properties": {}}
         assert routed.output_schema is None
         assert await routed({"q": "x"}) == {"tool": "search", "arguments": {"q": "x"}}
-        assert (await runtime.tool("crm:tool:search", name="crm_search")).name == "crm_search"
+        renamed = await runtime.tool(ToolRequest(capability_id="crm:tool:search", name="crm_find"))
+        assert renamed.name == "crm_find"
         with pytest.raises(CapabilityTypeError):
-            await runtime.tool("crm:resource:file:///guide.md")
+            await runtime.tool(ToolRequest(capability_id="crm:resource:file:///guide.md"))
 
     async def test_routed_tool_descriptions_fall_back_to_title_and_name(self) -> None:
         capability = tool("crm", "lookup", title="Look up")
@@ -374,80 +445,85 @@ class TestOperations:
             assert untitled.description == "lookup"
 
     async def test_route_tools_prefixes_names_across_servers(self, runtime: MCPRuntime) -> None:
-        await runtime.register_server("crm", Factory(), refresh=RefreshPolicy(on_register=True))
-        await runtime.register_server("erp", Factory(), refresh=RefreshPolicy(on_register=True))
-        routed = await runtime.route_tools("delete a record", limit=2)
+        await register(runtime, "crm", refresh=ON_REGISTER)
+        await register(runtime, "erp", refresh=ON_REGISTER)
+        routed = await runtime.route_tools(RouteToolsRequest(query="delete a record", limit=2))
         assert sorted(item.name for item in routed) == ["crm_delete", "erp_delete"]
-        only = await runtime.route_tools("delete a record", server_id="crm", limit=1)
+        only = await runtime.route_tools(
+            RouteToolsRequest(query="delete a record", server_id="crm", limit=1)
+        )
         assert [(item.name, item.capability_id) for item in only] == [("delete", "crm:tool:delete")]
         safe = await runtime.route_tools(
-            "delete a record", server_id="crm", where=lambda item: item.name != "delete"
+            RouteToolsRequest(
+                query="delete a record", server_id="crm", where=lambda item: item.name != "delete"
+            )
         )
         assert [item.name for item in safe] == ["search"]
-        with pytest.raises(ConfigurationError, match="not callable"):
-            await runtime.route_tools("x", where=42)  # type: ignore[arg-type]
 
     async def test_resolve_tool(self, runtime: MCPRuntime) -> None:
-        await runtime.register_server("crm", Factory(), refresh=RefreshPolicy(on_register=True))
-        await runtime.register_server("crm_eu", Factory(), refresh=RefreshPolicy(on_register=True))
-        resolved = await runtime.resolve_tool("crm_eu_search")
+        await register(runtime, "crm", refresh=ON_REGISTER)
+        await register(runtime, "crm_eu", refresh=ON_REGISTER)
+
+        async def resolve(name: str, **fields: Any) -> RoutedTool | None:
+            return await runtime.resolve_tool(ResolveToolRequest(name=name, **fields))
+
+        resolved = await resolve("crm_eu_search")
         assert resolved is not None
         assert (resolved.name, resolved.capability_id) == ("crm_eu_search", "crm_eu:tool:search")
-        scoped = await runtime.resolve_tool("delete", server_id="crm")
+        scoped = await resolve("delete", server_id="crm")
         assert scoped is not None
         assert scoped.capability_id == "crm:tool:delete"
-        assert await runtime.resolve_tool("missing") is None
-        assert await runtime.resolve_tool("crm_guide") is None
-        assert await runtime.resolve_tool("crm_delete", where=lambda item: item.destructive)
-        assert await runtime.resolve_tool("crm_delete", where=lambda _: False) is None
+        assert await resolve("missing") is None
+        assert await resolve("crm_guide") is None
+        assert await resolve("crm_delete", where=lambda item: item.destructive)
+        assert await resolve("crm_delete", where=lambda _: False) is None
         with pytest.raises(ServerNotFoundError):
-            await runtime.resolve_tool("search", server_id="other")
+            await resolve("search", server_id="other")
 
     async def test_resolve_tool_rejects_ambiguous_names(self, runtime: MCPRuntime) -> None:
-        await runtime.register_server(
-            "a",
-            lambda: FakeAdapter(tools=[mcp_tool("b_c")]),
-            refresh=RefreshPolicy(on_register=True),
+        await register(
+            runtime, "a", lambda: FakeAdapter(tools=[mcp_tool("b_c")]), refresh=ON_REGISTER
         )
-        await runtime.register_server(
-            "a_b",
-            lambda: FakeAdapter(tools=[mcp_tool("c")]),
-            refresh=RefreshPolicy(on_register=True),
+        await register(
+            runtime, "a_b", lambda: FakeAdapter(tools=[mcp_tool("c")]), refresh=ON_REGISTER
         )
         with pytest.raises(InvalidRequestError, match="ambiguous between servers: a, a_b"):
-            await runtime.resolve_tool("a_b_c")
-        only = await runtime.resolve_tool("a_b_c", where=lambda item: item.server_id == "a")
+            await runtime.resolve_tool(ResolveToolRequest(name="a_b_c"))
+        only = await runtime.resolve_tool(
+            ResolveToolRequest(name="a_b_c", where=lambda item: item.server_id == "a")
+        )
         assert only is not None
         assert isinstance(only.capability, Tool)
         assert only.capability_id == "a:tool:b_c"
 
     async def test_health(self, runtime: MCPRuntime) -> None:
-        await runtime.register_server("crm", Factory())
-        assert await runtime.health("crm") is HealthState.HEALTHY
+        await register(runtime, "crm")
+        assert await runtime.health(request("crm")) is HealthState.HEALTHY
         with pytest.raises(ServerNotFoundError):
-            await runtime.health("other")
+            await runtime.health(request("other"))
 
 
 class TestClose:
     async def test_close_is_idempotent_and_final(self) -> None:
         factory = Factory()
         runtime = MCPRuntime()
-        await runtime.register_server("crm", factory, refresh=RefreshPolicy(on_register=True))
+        await register(runtime, "crm", factory, refresh=ON_REGISTER)
         await runtime.close()
         await runtime.close()
         assert factory.adapters[0].closes == 1
         assert runtime.servers == ()
         for call in (
-            runtime.register_server("x", Factory()),
-            runtime.retrieve("x"),
-            runtime.resolve("crm:tool:search"),
+            register(runtime, "x"),
+            runtime.retrieve(retrieve("x")),
+            runtime.resolve(CapabilityRequest(capability_id="crm:tool:search")),
             runtime.refresh(),
-            runtime.unregister_server("crm"),
+            runtime.unregister(request("crm")),
+            runtime.health(request("crm")),
         ):
             with pytest.raises(RuntimeClosedError):
                 await call
         with pytest.raises(RuntimeClosedError):
-            await runtime.health("crm")
+            runtime.as_mcp_server()
 
     async def test_external_registries_keep_capabilities(self) -> None:
         class Durable(InMemoryRegistry):
@@ -457,8 +533,8 @@ class TestClose:
                 self.closed = True
 
         registry = Durable()
-        async with MCPRuntime(registry=registry) as runtime:
-            await runtime.register_server("crm", Factory(), refresh=RefreshPolicy(on_register=True))
+        async with MCPRuntime(RuntimeConfig(registry=registry)) as runtime:
+            await register(runtime, "crm", refresh=ON_REGISTER)
         assert registry.closed
         assert len(await registry.list()) == 4
 
@@ -472,9 +548,9 @@ class TestClose:
             adapter.failures["close"] = [OSError("adapter stuck")]
             return adapter
 
-        runtime = MCPRuntime(registry=Failing())
-        await runtime.register_server("crm", sticky)
-        await runtime.connect("crm")
+        runtime = MCPRuntime(RuntimeConfig(registry=Failing()))
+        await register(runtime, "crm", sticky)
+        await runtime.connect(request("crm"))
         with pytest.raises(ExceptionGroup) as raised:
             await runtime.close()
         assert sorted(str(error) for error in raised.value.exceptions) == [
@@ -502,10 +578,10 @@ class TestClose:
         breakers = AsyncCircuitBreakerFactory()
         adapter = StuckClose()
         runtime = MCPRuntime(
-            registry=registry, resilience=ResiliencePolicy(circuit_breaker=breakers)
+            RuntimeConfig(registry=registry, resilience=ResiliencePolicy(circuit_breaker=breakers))
         )
-        await runtime.register_server("crm", lambda: adapter)
-        await runtime.connect("crm")
+        await register(runtime, "crm", lambda: adapter)
+        await runtime.connect(request("crm"))
         closing = asyncio.create_task(runtime.close())
         await adapter.closing.wait()
         closing.cancel()
@@ -550,29 +626,29 @@ class TestConcurrentLifecycle:
     ) -> None:
         adapter = GatedDiscovery(failure)
         registering = asyncio.create_task(
-            runtime.register_server("crm", lambda: adapter, refresh=RefreshPolicy(on_register=True))
+            register(runtime, "crm", lambda: adapter, refresh=ON_REGISTER)
         )
         await adapter.discovering.wait()
         assert runtime.servers == ("crm",)
-        unregistering = asyncio.create_task(runtime.unregister_server("crm"))
+        unregistering = asyncio.create_task(runtime.unregister(request("crm")))
         await asyncio.sleep(0)
         assert runtime.servers == ()
         with pytest.raises(ConfigurationError, match="being unregistered"):
-            await runtime.register_server("crm", Factory())
+            await register(runtime, "crm")
         adapter.release.set()
         with pytest.raises(raised, match=message):
             await registering
         await unregistering
         assert await runtime.registry.list() == []
         assert adapter.closes == 1
-        await runtime.register_server("crm", Factory(), refresh=RefreshPolicy(on_register=True))
+        await register(runtime, "crm", refresh=ON_REGISTER)
         assert len(await runtime.registry.list()) == 4
 
     async def test_close_during_registration_undoes_it(self) -> None:
         adapter = GatedDiscovery()
         runtime = MCPRuntime()
         registering = asyncio.create_task(
-            runtime.register_server("crm", lambda: adapter, refresh=RefreshPolicy(on_register=True))
+            register(runtime, "crm", lambda: adapter, refresh=ON_REGISTER)
         )
         await adapter.discovering.wait()
         closing = asyncio.create_task(runtime.close())
@@ -601,11 +677,11 @@ class TestConcurrentLifecycle:
             adapters.append(SlowCalls())
             return adapters[-1]
 
-        runtime = MCPRuntime(max_concurrency=1)
-        await runtime.register_server("crm", factory, refresh=RefreshPolicy(on_register=True))
-        first = asyncio.create_task(runtime.execute("crm:tool:search"))
+        runtime = MCPRuntime(RuntimeConfig(max_concurrency=1))
+        await register(runtime, "crm", factory, refresh=ON_REGISTER)
+        first = asyncio.create_task(runtime.execute(execute("crm:tool:search")))
         await adapters[0].calling.wait()
-        queued = asyncio.create_task(runtime.execute("crm:tool:search"))
+        queued = asyncio.create_task(runtime.execute(execute("crm:tool:search")))
         for _ in range(5):
             await asyncio.sleep(0)
         await runtime.close()
@@ -620,8 +696,8 @@ class TestConcurrentLifecycle:
         await registry.upsert_many(
             [tool("crm", "retired"), tool("crm", "search"), tool("billing", "pay")]
         )
-        async with MCPRuntime(registry=registry) as runtime:
-            await runtime.register_server("crm", Factory(), refresh=RefreshPolicy(on_register=True))
+        async with MCPRuntime(RuntimeConfig(registry=registry)) as runtime:
+            await register(runtime, "crm", refresh=ON_REGISTER)
             assert capability_ids(await registry.list()) == [
                 "billing:tool:pay",
                 "crm:prompt:summarize",
@@ -643,20 +719,20 @@ async def test_capability_records_survive_custom_registries() -> None:
             await super().upsert_many(items)
 
     registry = Listing()
-    async with MCPRuntime(registry=registry) as runtime:
-        await runtime.register_server("crm", Factory())
-        await runtime.refresh_server("crm")
-        await runtime.refresh_server("crm")
+    async with MCPRuntime(RuntimeConfig(registry=registry)) as runtime:
+        await register(runtime, "crm")
+        await runtime.refresh()
+        await runtime.refresh()
         assert len(registry.upserts) == 4
-        await runtime.refresh_server("crm", mode=RefreshMode.FULL)
+        await runtime.refresh(RefreshServersRequest(mode=RefreshMode.FULL))
         assert len(registry.upserts) == 8
 
 
 async def test_concurrent_operations_share_one_connection() -> None:
     factory = Factory()
     async with MCPRuntime() as runtime:
-        await runtime.register_server("crm", factory, refresh=RefreshPolicy(on_register=True))
-        await runtime.reconnect("crm")
+        await register(runtime, "crm", factory, refresh=ON_REGISTER)
+        await runtime.reconnect(request("crm"))
         factory.adapters[-1].delay = 0.01
-        await asyncio.gather(*(runtime.execute("crm:tool:search") for _ in range(10)))
+        await asyncio.gather(*(runtime.execute(execute("crm:tool:search")) for _ in range(10)))
         assert len(factory.adapters) == 2

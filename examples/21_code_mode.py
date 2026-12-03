@@ -18,7 +18,7 @@ from fastmcp import Client
 from fastmcp.client.client import CallToolResult
 from mcp.types import TextContent
 
-from mcp_capability_router import MCPRuntime, RefreshPolicy
+from mcp_capability_router import GatewayConfig, MCPRuntime, RefreshPolicy, RegisterServerRequest
 
 CODE = """
 customers = await call_tool("crm_search_customers", {"query": "acme"})
@@ -35,9 +35,12 @@ def text(result: CallToolResult) -> str:
 async def main() -> None:
     async with MCPRuntime() as runtime:
         policy = RefreshPolicy(on_register=True)
-        await runtime.register_mcp("crm", crm_server(), refresh=policy)
-        await runtime.register_mcp("billing", billing_server(), refresh=policy)
-        async with Client(runtime.as_mcp_server(mode="code", max_results=3)) as client:
+        for server_id, server in (("crm", crm_server()), ("billing", billing_server())):
+            await runtime.register(
+                RegisterServerRequest(server_id=server_id, target=server, refresh=policy)
+            )
+        gateway = runtime.as_mcp_server(GatewayConfig(mode="code", max_results=3))
+        async with Client(gateway) as client:
             print(f"tools: {[tool.name for tool in await client.list_tools()]}")
             found = await client.call_tool("search", {"query": "invoices of a customer"})
             print(f"search found:\n{text(found)}")

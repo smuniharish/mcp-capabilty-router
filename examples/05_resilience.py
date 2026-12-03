@@ -8,7 +8,6 @@ Health is reported from the circuits, and unhealthy servers drop out of retrieva
 """
 
 import asyncio
-import dataclasses
 import logging
 import sys
 from collections.abc import Mapping
@@ -23,12 +22,18 @@ from tenacity import AsyncRetrying, retry_if_exception, stop_after_attempt, wait
 from mcp_capability_router import (
     CallNext,
     CircuitOpenError,
+    ExecuteRequest,
     FastMCPAdapter,
+    FastMCPConfig,
     Interceptor,
     MCPRuntime,
     OperationContext,
     RefreshPolicy,
+    RegisterServerRequest,
     ResiliencePolicy,
+    RetrieveRequest,
+    RuntimeConfig,
+    ServerRequest,
     ServerUnavailableError,
     ToolExecutionError,
     is_retryable,
@@ -39,7 +44,7 @@ class UnreliableAdapter(FastMCPAdapter):
     """Fails the first `failures` tool calls as if the server were overloaded."""
 
     def __init__(self, server: FastMCP, failures: int) -> None:
-        super().__init__(server)
+        super().__init__(FastMCPConfig(target=server))
         self.failures = failures
 
     async def call_tool(self, name: str, arguments: Mapping[str, Any]) -> Any:
@@ -90,48 +95,67 @@ async def main() -> None:
         rate_limiter=AsyncLimiter(100, time_period=1),
         operation_timeout=10,
     )
-    async with MCPRuntime(resilience=resilience, interceptors=[Audit()]) as runtime:
+    config = RuntimeConfig(resilience=resilience, interceptors=[Audit()])
+    async with MCPRuntime(config) as runtime:
         policy = RefreshPolicy(on_register=True)
-        await runtime.register_server("flaky", lambda: flaky, refresh=policy)
-        await runtime.register_server("down", lambda: down, refresh=policy)
-        await runtime.register_mcp(
-            "reports",
-            slow,
-            refresh=policy,
-            resilience=dataclasses.replace(runtime.resilience, operation_timeout=0.2),
+        await runtime.register(
+            RegisterServerRequest(server_id="flaky", adapter_factory=lambda: flaky, refresh=policy)
+        )
+        await runtime.register(
+            RegisterServerRequest(server_id="down", adapter_factory=lambda: down, refresh=policy)
+        )
+        await runtime.register(
+            RegisterServerRequest(
+                server_id="reports",
+                target=slow,
+                refresh=policy,
+                resilience=resilience.model_copy(update={"operation_timeout": 0.2}),
+            )
         )
 
         print("transient failures are retried:")
-        result = await runtime.execute("flaky:tool:search_customers", {"query": "globex"})
+        result = await runtime.execute(
+            ExecuteRequest(
+                capability_id="flaky:tool:search_customers", arguments={"query": "globex"}
+            )
+        )
         print(f"  found {result.data[0]['name']}")
 
         print("\nrepeated failures open the circuit:")
         for _ in range(3):
             try:
-                await runtime.execute("down:tool:search_customers", {"query": "acme"})
+                await runtime.execute(
+                    ExecuteRequest(
+                        capability_id="down:tool:search_customers", arguments={"query": "acme"}
+                    )
+                )
             except (ServerUnavailableError, CircuitOpenError) as error:
                 print(f"  {type(error).__name__}: {error}")
 
         print("\nslow attempts time out:")
         try:
-            await runtime.execute("reports:tool:build_report")
+            await runtime.execute(ExecuteRequest(capability_id="reports:tool:build_report"))
         except TimeoutError as error:
             print(f"  TimeoutError: {error.__notes__[0]}")
 
         print("\ntool errors reach the caller but leave the server healthy:")
         try:
             await runtime.execute(
-                "flaky:tool:update_customer_email",
-                {"customer_id": "c-999", "email": "x@example.com"},
+                ExecuteRequest(
+                    capability_id="flaky:tool:update_customer_email",
+                    arguments={"customer_id": "c-999", "email": "x@example.com"},
+                )
             )
         except ToolExecutionError as error:
             print(f"  ToolExecutionError: {error}")
 
         for server_id in runtime.servers:
-            print(f"health of {server_id}: {await runtime.health(server_id)}")
+            print(
+                f"health of {server_id}: {await runtime.health(ServerRequest(server_id=server_id))}"
+            )
 
         print("\nservers with an open circuit drop out of retrieval:")
-        found = await runtime.retrieve("search customers")
+        found = await runtime.retrieve(RetrieveRequest(query="search customers"))
         print(f"  {sorted({capability.server_id for capability in found})}")
 
 

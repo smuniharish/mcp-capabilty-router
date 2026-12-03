@@ -4,22 +4,52 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, Self, cast
 
+from fastmcp import Client, FastMCP
+from fastmcp.client.transports import ClientTransport
+from pydantic import model_validator
+
+from ._internal.model import FrozenModel
 from ._internal.translation import translated
 from .contracts import MCPAdapter
-from .errors import ConfigurationError, InvalidRequestError, ToolExecutionError
+from .errors import InvalidRequestError, ToolExecutionError
 
 if TYPE_CHECKING:
-    from fastmcp import Client, FastMCP
     from fastmcp.client.client import CallToolResult
-    from fastmcp.client.transports import ClientTransport
     from mcp import types
 
 type FastMCPTarget = Client[Any] | ClientTransport | FastMCP | str | Path | Mapping[str, Any]
 """Anything that `fastmcp.Client` accepts: a URL, a script path, an MCP
 configuration dictionary, an in-process `FastMCP` server, a transport, or a
 client."""
+
+
+class FastMCPConfig(FrozenModel):
+    """What `FastMCPAdapter` connects to, and how.
+
+    Raises:
+        pydantic.ValidationError: If a value is invalid, or `client_options` are
+            given with a prebuilt `fastmcp.Client`, which is configured already.
+    """
+
+    target: FastMCPTarget
+    """A `fastmcp.Client`, or anything a `fastmcp.Client` accepts."""
+
+    client_options: Mapping[str, Any] = {}
+    """Keyword arguments of the `fastmcp.Client` created for `target`, such as
+    `auth`, `timeout`, `init_timeout`, `client_info`, `roots`, or the sampling,
+    elicitation, logging, progress, and message handlers."""
+
+    @model_validator(mode="after")
+    def _options_need_a_target(self) -> Self:
+        if self.client_options and isinstance(self.target, Client):
+            msg = (
+                "client options cannot be applied to a prebuilt fastmcp.Client; "
+                "configure the client instead"
+            )
+            raise ValueError(msg)
+        return self
 
 
 class FastMCPAdapter(MCPAdapter):
@@ -48,32 +78,14 @@ class FastMCPAdapter(MCPAdapter):
     `ServerError` subclasses, so the resilience pipeline classifies them.
     """
 
-    def __init__(self, target: FastMCPTarget, **client_options: Any) -> None:
-        """Create an adapter for `target`.
-
-        Args:
-            target: A `fastmcp.Client`, or anything a `fastmcp.Client` accepts.
-            **client_options: Keyword arguments of the `fastmcp.Client` created
-                for `target`, such as `auth`, `timeout`, `init_timeout`,
-                `client_info`, `roots`, or the sampling, elicitation, logging,
-                progress, and message handlers.
-
-        Raises:
-            ConfigurationError: If `client_options` are given with a prebuilt
-                `fastmcp.Client`, which is configured already.
-        """
-        from fastmcp import Client
-
-        if isinstance(target, Client):
-            if client_options:
-                msg = (
-                    "client options cannot be applied to a prebuilt fastmcp.Client; "
-                    "configure the client instead"
-                )
-                raise ConfigurationError(msg)
-            self._client: Client[Any] = target
-        else:
-            self._client = Client(cast("Any", target), **client_options)
+    def __init__(self, config: FastMCPConfig) -> None:
+        """Create an adapter that connects as `config` describes."""
+        target = config.target
+        self._client: Client[Any] = (
+            target
+            if isinstance(target, Client)
+            else Client(cast("Any", target), **config.client_options)
+        )
         self._connected = False
 
     @property

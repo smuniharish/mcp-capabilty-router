@@ -13,14 +13,18 @@ Requires the `langchain` extra and a chat model, named as for
 import asyncio
 import os
 
+import httpx
 from common import billing_server, crm_server
 from deepagents import create_deep_agent
 from langchain.chat_models import init_chat_model
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, ToolMessage
 
-from mcp_capability_router import MCPRuntime, RefreshPolicy
-from mcp_capability_router.integrations.langchain import CapabilityRoutingMiddleware
+from mcp_capability_router import MCPRuntime, RefreshPolicy, RegisterServerRequest
+from mcp_capability_router.integrations.langchain import (
+    CapabilityRoutingConfig,
+    CapabilityRoutingMiddleware,
+)
 
 QUESTION = "Find the customer Globex and list its invoices."
 
@@ -28,12 +32,16 @@ QUESTION = "Find the customer Globex and list its invoices."
 async def main(model: BaseChatModel) -> None:
     async with MCPRuntime() as runtime:
         policy = RefreshPolicy(on_register=True)
-        await runtime.register_mcp("crm", crm_server(), refresh=policy)
-        await runtime.register_mcp("billing", billing_server(), refresh=policy)
+        for server_id, server in (("crm", crm_server()), ("billing", billing_server())):
+            await runtime.register(
+                RegisterServerRequest(server_id=server_id, target=server, refresh=policy)
+            )
 
         agent = create_deep_agent(
             model=model,
-            middleware=[CapabilityRoutingMiddleware(runtime, limit=4)],
+            middleware=[
+                CapabilityRoutingMiddleware(CapabilityRoutingConfig(runtime=runtime, limit=4))
+            ],
             system_prompt=(
                 "You are a support assistant. The crm_* and billing_* tools reach "
                 "the company systems; use them to answer."
@@ -52,5 +60,13 @@ async def main(model: BaseChatModel) -> None:
             print(f"answer: {answer.text}")
 
 
+async def _run() -> None:
+    # The model gets an HTTP client it does not own, so the example closes it.
+    async with httpx.AsyncClient() as http_client:
+        await main(
+            init_chat_model(os.environ["MCP_ROUTER_EXAMPLE_MODEL"], http_async_client=http_client)
+        )
+
+
 if __name__ == "__main__":
-    asyncio.run(main(init_chat_model(os.environ["MCP_ROUTER_EXAMPLE_MODEL"])))
+    asyncio.run(_run())

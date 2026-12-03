@@ -40,6 +40,16 @@ async def test_upsert_get_and_list_with_filters() -> None:
     assert await registry.list(server_id="unknown") == []
 
 
+async def test_get_many_returns_the_stored_capabilities_by_id() -> None:
+    registry = InMemoryRegistry()
+    await registry.upsert_many([tool("a", "x"), tool("b", "y")])
+    assert await registry.get_many(["b:tool:y", "missing", "a:tool:x"]) == {
+        "b:tool:y": tool("b", "y"),
+        "a:tool:x": tool("a", "x"),
+    }
+    assert await registry.get_many([]) == {}
+
+
 async def test_upsert_replaces_and_moves_between_servers() -> None:
     registry = InMemoryRegistry()
     await registry.upsert_many([tool("a", "t", "old")])

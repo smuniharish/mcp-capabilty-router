@@ -19,16 +19,21 @@ from common import billing_server, crm_server, docs_server
 from fastmcp import Client
 from mcp.types import TextContent
 
-from mcp_capability_router import MCPRuntime, RefreshPolicy
+from mcp_capability_router import GatewayConfig, MCPRuntime, RefreshPolicy, RegisterServerRequest
 
 
 async def main(serve: bool = False) -> None:
     async with MCPRuntime() as runtime:
         policy = RefreshPolicy(on_register=True)
-        await runtime.register_mcp("crm", crm_server(), refresh=policy)
-        await runtime.register_mcp("billing", billing_server(), refresh=policy)
-        await runtime.register_mcp("docs", docs_server(), refresh=policy)
-        gateway = runtime.as_mcp_server("support-gateway", max_results=2)
+        for server_id, server in (
+            ("crm", crm_server()),
+            ("billing", billing_server()),
+            ("docs", docs_server()),
+        ):
+            await runtime.register(
+                RegisterServerRequest(server_id=server_id, target=server, refresh=policy)
+            )
+        gateway = runtime.as_mcp_server(GatewayConfig(name="support-gateway", max_results=2))
         if serve:
             await gateway.run_async(transport="http", host="127.0.0.1", port=8000)
             return
@@ -55,7 +60,7 @@ async def main(serve: bool = False) -> None:
             if isinstance(content, TextContent):
                 print(f"prompt: {content.text}")
 
-        async with Client(runtime.as_mcp_server(mode="catalog")) as client:
+        async with Client(runtime.as_mcp_server(GatewayConfig(mode="catalog"))) as client:
             print(f"catalog mode lists {len(await client.list_tools())} tools")
 
 

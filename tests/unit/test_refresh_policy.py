@@ -4,22 +4,13 @@ import asyncio
 from typing import TYPE_CHECKING
 
 import pytest
+from pydantic import ValidationError
 from refresh_engine import RefreshConfig, RefreshMode
 
-from mcp_capability_router import ConfigurationError, RefreshPolicy
+from mcp_capability_router import RefreshPolicy
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
-
-
-def test_defaults_are_lazy() -> None:
-    policy = RefreshPolicy()
-    assert not policy.on_register
-    assert not policy.on_query_miss
-    assert policy.interval is None
-    assert policy.change_events is None
-    assert policy.mode is None
-    assert policy.event_handlers == ()
 
 
 async def record(event: object) -> None:
@@ -45,16 +36,16 @@ async def test_accepts_queues_async_iterables_and_mode_names() -> None:
 
 @pytest.mark.parametrize("interval", [0, -1, float("inf"), float("nan"), True, "5"])
 def test_rejects_invalid_intervals(interval: object) -> None:
-    with pytest.raises(ConfigurationError, match="interval"):
+    with pytest.raises(ValidationError, match="interval"):
         RefreshPolicy(interval=interval)  # type: ignore[arg-type]
 
 
 def test_rejects_invalid_values() -> None:
-    with pytest.raises(ConfigurationError, match="change_events"):
+    with pytest.raises(ValidationError, match="change_events"):
         RefreshPolicy(change_events=[1, 2])  # type: ignore[arg-type]
-    with pytest.raises(ConfigurationError, match="unknown refresh mode"):
+    with pytest.raises(ValidationError, match="mode"):
         RefreshPolicy(mode="sometimes")  # type: ignore[arg-type]
-    with pytest.raises(ConfigurationError, match="TARGETED"):
+    with pytest.raises(ValidationError, match="TARGETED"):
         RefreshPolicy(mode=RefreshMode.TARGETED)
-    with pytest.raises(ConfigurationError, match=r"must subclass refresh_engine\.EventHandler"):
+    with pytest.raises(ValidationError, match="event_handlers"):
         RefreshPolicy(event_handlers=(42,))  # type: ignore[arg-type]

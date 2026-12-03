@@ -5,15 +5,22 @@ from __future__ import annotations
 from langchain.agents import create_agent
 from langchain_core.messages import AIMessage, HumanMessage
 
-from mcp_capability_router import MCPRuntime, RefreshPolicy
-from mcp_capability_router.integrations.langchain import CapabilityRoutingMiddleware
+from mcp_capability_router import MCPRuntime, RefreshPolicy, RegisterServerRequest
+from mcp_capability_router.integrations.langchain import (
+    CapabilityRoutingConfig,
+    CapabilityRoutingMiddleware,
+)
 from tests.langchain_support import ScriptedChatModel, tool_messages
 from tests.support import demo_server
 
 
 async def test_agent_calls_mcp_tools_through_the_middleware() -> None:
     async with MCPRuntime() as runtime:
-        await runtime.register_mcp("demo", demo_server(), refresh=RefreshPolicy(on_register=True))
+        await runtime.register(
+            RegisterServerRequest(
+                server_id="demo", target=demo_server(), refresh=RefreshPolicy(on_register=True)
+            )
+        )
         model = ScriptedChatModel(
             responses=[
                 AIMessage(
@@ -39,7 +46,11 @@ async def test_agent_calls_mcp_tools_through_the_middleware() -> None:
         agent = create_agent(
             model,
             tools=[],
-            middleware=[CapabilityRoutingMiddleware(runtime, server_id="demo")],
+            middleware=[
+                CapabilityRoutingMiddleware(
+                    CapabilityRoutingConfig(runtime=runtime, server_id="demo")
+                )
+            ],
         )
         result = await agent.ainvoke({"messages": [HumanMessage("add two numbers, or fail")]})
         assert model.calls[0] == ["add", "fail"]

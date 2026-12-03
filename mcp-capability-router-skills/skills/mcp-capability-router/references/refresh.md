@@ -15,13 +15,15 @@ removed. A failed discovery never removes capabilities.
 | `interval=seconds` | As a safety net; every refresh lists the whole server. |
 | `change_events=queue_or_async_iterable` | The server or another system announces changes. |
 
-Without a policy, the application must call `refresh_server` or `refresh`.
+Without a policy, the application must call `refresh`.
 
 ```python
-from mcp_capability_router import RefreshPolicy
+from mcp_capability_router import RefreshPolicy, RegisterServerRequest
 
 policy = RefreshPolicy(on_register=True, on_query_miss=True, interval=900)
-await runtime.register_mcp("docs", "https://docs.example.com/mcp", refresh=policy)
+await runtime.register(
+    RegisterServerRequest(server_id="docs", target="https://docs.example.com/mcp", refresh=policy)
+)
 ```
 
 Refreshes triggered by query misses, intervals, and change events never raise; they
@@ -48,8 +50,12 @@ class CatalogChanges(MessageHandler):
 
 changes: asyncio.Queue[object] = asyncio.Queue()
 client = Client("https://plugins.example.com/mcp", message_handler=CatalogChanges(changes))
-await runtime.register_mcp(
-    "plugins", client, refresh=RefreshPolicy(on_register=True, change_events=changes)
+await runtime.register(
+    RegisterServerRequest(
+        server_id="plugins",
+        target=client,
+        refresh=RefreshPolicy(on_register=True, change_events=changes),
+    )
 )
 ```
 
@@ -61,22 +67,29 @@ that arrive during a refresh trigger one more refresh, not one each.
 ```python
 from refresh_engine import RefreshMode, TagSelector
 
-result = await runtime.refresh_server("crm")
-await runtime.refresh_server("crm", resource_ids=["crm:tool:search_customers"])
-await runtime.refresh_server("crm", selector=TagSelector("tool", key="type"))
-await runtime.refresh_server("crm", mode=RefreshMode.FULL)
+from mcp_capability_router import RefreshServersRequest
+
+results = await runtime.refresh(RefreshServersRequest(server_ids=("crm",)))
+result = results["crm"]
+await runtime.refresh(RefreshServersRequest(resource_ids={"crm:tool:search_customers"}))
+await runtime.refresh(
+    RefreshServersRequest(server_ids=("crm",), selector=TagSelector("tool", key="type"))
+)
+await runtime.refresh(RefreshServersRequest(server_ids=("crm",), mode=RefreshMode.FULL))
 results = await runtime.refresh()
 ```
 
-- `refresh_server` returns a refresh-engine `RefreshResult` (`status`, `added_count`,
-  `modified_count`, `deleted_count`, `unchanged_count`, `errors`). It raises
-  `RefreshError` when the refresh fails as a whole; the error is chained to the
-  discovery failure and carries `result`.
+- `refresh` returns a refresh-engine `RefreshResult` per server ID (`status`,
+  `added_count`, `modified_count`, `deleted_count`, `unchanged_count`, `errors`).
+  Servers refresh concurrently; without a request, every registered server does.
+- `resource_ids` refresh the servers that hold those capabilities; give them or
+  `server_ids`, not both.
 - Capabilities expose `type` and `tags` to refresh-engine selectors.
 - Modes: `INCREMENTAL` (default), `FULL` (rewrite everything), `DEPENDENCY_AWARE`, and
   `TARGETED` (implied by `resource_ids` or `selector`; not allowed in policies).
-- `refresh()` refreshes all servers concurrently and raises an `ExceptionGroup` of
-  `RefreshError`s after all of them finish.
+- A server whose refresh fails as a whole contributes a `RefreshError`, chained to the
+  discovery failure and carrying `result`; `refresh` raises an `ExceptionGroup` of
+  them after all servers finish. Catch it with `except* RefreshError`.
 
 ## Restarts and several processes
 
@@ -87,7 +100,7 @@ results = await runtime.refresh()
   keep capabilities across restarts or share them between processes, and let one
   process refresh each server.
 - Closing a runtime leaves a durable registry's contents in place;
-  `unregister_server` removes the server's capabilities for every process.
+  `unregister` removes the server's capabilities for every process.
 - When other processes may change a server's capabilities, schedule
   `RefreshMode.FULL` refreshes with `RefreshPolicy(mode=RefreshMode.FULL, interval=...)`.
 

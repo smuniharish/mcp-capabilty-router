@@ -1,4 +1,4 @@
-# Metrics, logging, and health
+﻿# Metrics, logging, and health
 
 The runtime reports what it does through metrics, logs, refresh events, and health
 states. None of them needs a particular monitoring stack.
@@ -12,10 +12,10 @@ a ready-made sink for tests and debugging:
 ```python
 from refresh_engine import InMemoryMetrics
 
-from mcp_capability_router import MCPRuntime
+from mcp_capability_router import MCPRuntime, RuntimeConfig
 
 metrics = InMemoryMetrics()
-runtime = MCPRuntime(metrics=metrics)
+runtime = MCPRuntime(RuntimeConfig(metrics=metrics))
 ```
 
 The runtime records these metrics for every server operation:
@@ -44,11 +44,11 @@ an application-owned meter provider:
 from opentelemetry.sdk.metrics import MeterProvider
 from refresh_engine.otel import OpenTelemetryMetricsSink
 
-from mcp_capability_router import MCPRuntime
+from mcp_capability_router import MCPRuntime, RuntimeConfig
 
 provider = MeterProvider()
 sink = OpenTelemetryMetricsSink(provider.get_meter("mcp_capability_router"))
-runtime = MCPRuntime(metrics=sink)
+runtime = MCPRuntime(RuntimeConfig(metrics=sink))
 ```
 
 The [observability example](../examples.md#observability) bridges to
@@ -90,17 +90,19 @@ policy = RefreshPolicy(interval=300, event_handlers=(StructlogEventHandler(),))
 
 ## Health
 
-`health(server_id)` derives the health of a server from its circuit breakers and
+`health(ServerRequest(server_id=...))` derives the health of a server from its circuit breakers and
 returns the worst state among its operations: `HEALTHY`, `DEGRADED`, `RECOVERING`, or
 `UNHEALTHY`. It never calls the server, so it is cheap enough for every readiness
 probe:
 
 ```python
-from mcp_capability_router import HealthState
+from mcp_capability_router import HealthState, ServerRequest
 
 
 async def readiness() -> dict[str, str]:
-    states = {server: await runtime.health(server) for server in runtime.servers}
+    states = {
+        server: await runtime.health(ServerRequest(server_id=server)) for server in runtime.servers
+    }
     return {server: str(state) for server, state in states.items()}
 
 
@@ -108,7 +110,7 @@ async def unhealthy_servers() -> list[str]:
     return [
         server
         for server in runtime.servers
-        if await runtime.health(server) is HealthState.UNHEALTHY
+        if await runtime.health(ServerRequest(server_id=server)) is HealthState.UNHEALTHY
     ]
 ```
 
@@ -129,8 +131,10 @@ trace.set_tracer_provider(TracerProvider())
 runtime = MCPRuntime()
 ```
 
-Pass `tracer_provider=` to the runtime instead of using the global provider. Each
-operation records one client span, named after the MCP method and its target, such
+To use a provider other than the global one, pass it as
+`RuntimeConfig(telemetry=OpenTelemetryConfig(tracer_provider=...))`, or give a
+`tracer` directly. With the default `tracing="router"`, each operation records one
+client span, named after the MCP method and its target, such
 as `tools/call search_docs`. Spans include the method, server ID, and tool name,
 prompt name, or resource URI. For tool calls, the router also records arguments
 and results as JSON in `gen_ai.tool.call.arguments` and `gen_ai.tool.call.result`.
@@ -141,10 +145,13 @@ exception; a failed call has no result attribute. The span covers every retry
 attempt and the other interceptors, including cache hits.
 
 **Tool content may contain secrets or personal data and is captured by default.**
-Set `capture_tool_content=False` to omit both attributes from router spans:
+Set `OpenTelemetryConfig(capture_tool_content=False)` to omit both attributes from
+router spans:
 
 ```python
-runtime = MCPRuntime(capture_tool_content=False)
+from mcp_capability_router import MCPRuntime, OpenTelemetryConfig, RuntimeConfig
+
+runtime = MCPRuntime(RuntimeConfig(telemetry=OpenTelemetryConfig(capture_tool_content=False)))
 ```
 
 The option applies to router spans only. FastMCP, the MCP SDK, remote servers,
@@ -155,7 +162,7 @@ tool's arguments or result cannot be serialized as JSON, the router logs a
 warning and omits that attribute without changing the tool call's outcome.
 
 FastMCP, which connects to the servers, records spans of its own for the same
-operations. The `tracing` option chooses which spans to keep, so each call appears
+operations. The `RuntimeConfig.tracing` option chooses which spans to keep, so each call appears
 once:
 
 | `tracing` | Spans recorded |
@@ -166,7 +173,9 @@ once:
 | `"off"` | Neither router nor FastMCP spans |
 
 ```python
-runtime = MCPRuntime(tracing="off")
+from mcp_capability_router import MCPRuntime, RuntimeConfig
+
+runtime = MCPRuntime(RuntimeConfig(tracing="off"))
 ```
 
 In every mode the runtime propagates the trace context to servers, so spans that a
@@ -178,17 +187,20 @@ scope if it is not wanted. The router's scope is
 [`INSTRUMENTATION_NAME`](../api/extensions.md), `mcp_capability_router`.
 
 To choose the tracer or the interceptor's position in the chain, pass an
-`OpenTelemetryInterceptor` among the runtime's `interceptors`; the runtime then
-adds no other. An explicit interceptor controls its own content capture; configure
-`OpenTelemetryInterceptor(capture_tool_content=False)` to disable it:
+`OpenTelemetryInterceptor` among `RuntimeConfig.interceptors`; the runtime then
+adds no other, and `RuntimeConfig.telemetry` is not used. An explicit interceptor
+controls its own content capture through its `OpenTelemetryConfig`:
 
 ```python
 from opentelemetry import trace
 
-from mcp_capability_router import MCPRuntime
+from mcp_capability_router import MCPRuntime, OpenTelemetryConfig, RuntimeConfig
 from mcp_capability_router.otel import OpenTelemetryInterceptor
 
-runtime = MCPRuntime(interceptors=[OpenTelemetryInterceptor(trace.get_tracer("my-service"))])
+interceptor = OpenTelemetryInterceptor(
+    OpenTelemetryConfig(tracer=trace.get_tracer("my-service"), capture_tool_content=False)
+)
+runtime = MCPRuntime(RuntimeConfig(interceptors=[interceptor]))
 ```
 
 LangChain tracing, such as LangSmith, also records routed agent tool calls.

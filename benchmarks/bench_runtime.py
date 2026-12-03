@@ -14,7 +14,13 @@ from typing import TYPE_CHECKING, Any
 
 from mcp import types
 
-from mcp_capability_router import MCPAdapter, MCPRuntime
+from mcp_capability_router import (
+    ExecuteRequest,
+    MCPAdapter,
+    MCPRuntime,
+    RefreshServersRequest,
+    RegisterServerRequest,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -62,12 +68,18 @@ async def main() -> None:
     print(f"{'measurement':<40} {'value':>10}")
     for size in (1_000, 10_000):
         async with MCPRuntime() as runtime:
-            await runtime.register_server("catalog", functools.partial(CatalogAdapter, size))
+            await runtime.register(
+                RegisterServerRequest(
+                    server_id="catalog",
+                    adapter_factory=functools.partial(CatalogAdapter, size),
+                )
+            )
+            request = RefreshServersRequest(server_ids=("catalog",))
             started = time.perf_counter()
-            first = await runtime.refresh_server("catalog")
+            first = (await runtime.refresh(request))["catalog"]
             initial = time.perf_counter() - started
             started = time.perf_counter()
-            second = await runtime.refresh_server("catalog")
+            second = (await runtime.refresh(request))["catalog"]
             unchanged = time.perf_counter() - started
             if (first.added_count, second.unchanged_count) != (size, size):
                 msg = f"unexpected refresh results: {first}, {second}"
@@ -80,7 +92,9 @@ async def main() -> None:
             samples = []
             for index in range(2_000):
                 started = time.perf_counter()
-                await runtime.execute(f"catalog:tool:tool_{index % size}")
+                await runtime.execute(
+                    ExecuteRequest(capability_id=f"catalog:tool:tool_{index % size}")
+                )
                 samples.append(time.perf_counter() - started)
             median = statistics.median(samples) * 1_000_000
             label = f"execute among {size:,} tools (median)"

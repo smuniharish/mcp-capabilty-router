@@ -14,6 +14,7 @@ Requires the `langchain` extra and a chat model, named as for
 import asyncio
 import os
 
+import httpx
 from common import billing_server, crm_server
 from langchain.agents import create_agent
 from langchain.chat_models import init_chat_model
@@ -21,8 +22,11 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, ToolMessage
 from langgraph_swarm import create_handoff_tool, create_swarm
 
-from mcp_capability_router import MCPRuntime, RefreshPolicy
-from mcp_capability_router.integrations.langchain import CapabilityRoutingMiddleware
+from mcp_capability_router import MCPRuntime, RefreshPolicy, RegisterServerRequest
+from mcp_capability_router.integrations.langchain import (
+    CapabilityRoutingConfig,
+    CapabilityRoutingMiddleware,
+)
 
 QUESTION = "Look up Acme Corp, then refund 100 of invoice inv-1."
 
@@ -30,20 +34,30 @@ QUESTION = "Look up Acme Corp, then refund 100 of invoice inv-1."
 async def main(model: BaseChatModel) -> None:
     async with MCPRuntime() as runtime:
         policy = RefreshPolicy(on_register=True)
-        await runtime.register_mcp("crm", crm_server(), refresh=policy)
-        await runtime.register_mcp("billing", billing_server(), refresh=policy)
+        for server_id, server in (("crm", crm_server()), ("billing", billing_server())):
+            await runtime.register(
+                RegisterServerRequest(server_id=server_id, target=server, refresh=policy)
+            )
 
         support = create_agent(
             model,
             tools=[create_handoff_tool(agent_name="billing")],
-            middleware=[CapabilityRoutingMiddleware(runtime, server_id="crm")],
+            middleware=[
+                CapabilityRoutingMiddleware(
+                    CapabilityRoutingConfig(runtime=runtime, server_id="crm")
+                )
+            ],
             system_prompt="You handle customer records. Hand billing work to billing.",
             name="support",
         )
         billing = create_agent(
             model,
             tools=[create_handoff_tool(agent_name="support")],
-            middleware=[CapabilityRoutingMiddleware(runtime, server_id="billing")],
+            middleware=[
+                CapabilityRoutingMiddleware(
+                    CapabilityRoutingConfig(runtime=runtime, server_id="billing")
+                )
+            ],
             system_prompt="You handle invoices and refunds.",
             name="billing",
         )
@@ -59,5 +73,13 @@ async def main(model: BaseChatModel) -> None:
             print(f"answer: {answer.text}")
 
 
+async def _run() -> None:
+    # The model gets an HTTP client it does not own, so the example closes it.
+    async with httpx.AsyncClient() as http_client:
+        await main(
+            init_chat_model(os.environ["MCP_ROUTER_EXAMPLE_MODEL"], http_async_client=http_client)
+        )
+
+
 if __name__ == "__main__":
-    asyncio.run(main(init_chat_model(os.environ["MCP_ROUTER_EXAMPLE_MODEL"])))
+    asyncio.run(_run())

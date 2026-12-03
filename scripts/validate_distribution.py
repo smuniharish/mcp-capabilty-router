@@ -54,7 +54,14 @@ import sys
 from fastmcp import FastMCP
 
 import mcp_capability_router
-from mcp_capability_router import MCPRuntime, RefreshPolicy, ResiliencePolicy
+from mcp_capability_router import (
+    MCPRuntime,
+    RefreshPolicy,
+    RegisterServerRequest,
+    ResiliencePolicy,
+    RouteToolsRequest,
+    RuntimeConfig,
+)
 
 server = FastMCP("smoke")
 
@@ -65,11 +72,18 @@ def echo(text: str) -> str:
 
 
 async def main() -> None:
-    async with MCPRuntime(resilience=ResiliencePolicy(operation_timeout=60)) as runtime:
-        await runtime.register_mcp(
-            "smoke", server, refresh=RefreshPolicy(on_register=True)
+    config = RuntimeConfig(resilience=ResiliencePolicy(operation_timeout=60))
+    async with MCPRuntime(config) as runtime:
+        await runtime.register(
+            RegisterServerRequest(
+                server_id="smoke",
+                target=server,
+                refresh=RefreshPolicy(on_register=True),
+            )
         )
-        [tool] = await runtime.route_tools("echo the text", limit=1)
+        [tool] = await runtime.route_tools(
+            RouteToolsRequest(query="echo the text", limit=1)
+        )
         result = await tool({"text": "ok"})
     assert tool.capability_id == "smoke:tool:echo", tool
     assert result.data == "ok", result

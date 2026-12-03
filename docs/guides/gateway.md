@@ -6,14 +6,26 @@ registered server through the runtime, so the resilience pipeline, interceptors,
 caching, and metrics apply to every call.
 
 ```python
-gateway = runtime.as_mcp_server("support-gateway", max_results=5)
+from mcp_capability_router import GatewayConfig
+
+gateway = runtime.as_mcp_server(GatewayConfig(name="support-gateway", max_results=5))
 await gateway.run_async(transport="http", host="127.0.0.1", port=8000)
 ```
 
 `gateway` is a FastMCP server: run it over any FastMCP transport, mount it in an
-ASGI application, or connect a FastMCP `Client` to it in process. Keyword arguments
-other than `mode` and `max_results` go to `FastMCP`, such as `instructions`, `auth`,
-`transforms`, and `providers`.
+ASGI application, or connect a FastMCP `Client` to it in process. `GatewayConfig`
+sets the server `name`, the `mode`, and `max_results`, and passes options through to
+FastMCP:
+
+| Field | Goes to | Such as |
+| --- | --- | --- |
+| `server_options` | `fastmcp.FastMCP` | `instructions`, `auth`, `middleware`, `lifespan`, `providers`, `transforms` |
+| `search_options` | FastMCP's `BaseSearchTransform`, in search mode | `always_visible`, `search_tool_name`, `call_tool_name`, `search_result_serializer` |
+| `code_mode_options` | FastMCP's `CodeMode`, in code mode | `sandbox_provider`, `execute_tool_name`, `max_tool_calls`, `wall_clock_timeout_secs` |
+
+Extra `transforms` run after the gateway's own. Options for another mode, or options
+that the configuration sets itself (`name`, `max_results`, `discovery_tools`), raise
+`pydantic.ValidationError`.
 
 ## Modes
 
@@ -31,7 +43,9 @@ mode suits clients that filter tools themselves.
 ```python
 from fastmcp import Client
 
-async with Client(runtime.as_mcp_server("support-gateway")) as client:
+from mcp_capability_router import GatewayConfig
+
+async with Client(runtime.as_mcp_server(GatewayConfig(name="support-gateway"))) as client:
     found = await client.call_tool("search_tools", {"query": "refund an invoice"})
     result = await client.call_tool(
         "call_tool",
@@ -49,9 +63,9 @@ context. It needs the `codemode` extra:
 pip install "mcp-capability-router[codemode]"
 ```
 
-Code mode is experimental in FastMCP. Without the extra, `as_mcp_server(mode="code")`
-raises `ConfigurationError`. Treat the sandbox as defense in depth, not as
-authorization: keep write policies in interceptors.
+Code mode is experimental in FastMCP. Without the extra,
+`as_mcp_server(GatewayConfig(mode="code"))` raises `ConfigurationError`. Treat the
+sandbox as defense in depth, not as authorization: keep write policies in interceptors.
 
 ## Security
 
@@ -64,6 +78,8 @@ The gateway can call every tool of every registered server.
 
 ## Building blocks
 
-`RouterProvider` offers the runtime's capabilities as FastMCP components, and
-`RouterSearchTransform` implements the search mode. Add them to a FastMCP server of
+`RouterProvider(runtime)` offers the runtime's capabilities as FastMCP components, and
+`RouterSearchTransform(RouterSearchConfig(runtime=runtime, max_results=5))` implements
+the search mode; `RouterSearchConfig.search_options` takes the same options as
+`GatewayConfig.search_options`. Add them to a FastMCP server of
 your own to combine the router with other tools. See the [API reference](../api/gateway.md).

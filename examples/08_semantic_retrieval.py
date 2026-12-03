@@ -18,9 +18,19 @@ import asyncio
 
 from common import billing_server, crm_server, docs_server
 from retrieval_models import load_embedder, load_reranker
+from retrievalloom import Components
 from retrievalloom.contracts.models import RerankerABC
 
-from mcp_capability_router import Embedder, LoomRetriever, MCPRuntime, RefreshPolicy
+from mcp_capability_router import (
+    Embedder,
+    LoomRetriever,
+    LoomRetrieverConfig,
+    MCPRuntime,
+    RefreshPolicy,
+    RegisterServerRequest,
+    RetrieveRequest,
+    RuntimeConfig,
+)
 
 REQUESTS = (
     "give a customer their money back",
@@ -30,14 +40,20 @@ REQUESTS = (
 
 
 async def main(embedder: Embedder, reranker: RerankerABC | None = None) -> None:
-    retriever = LoomRetriever(embedder=embedder, reranker=reranker)
-    async with MCPRuntime(retriever=retriever) as runtime:
+    components = Components(reranker=reranker) if reranker else None
+    retriever = LoomRetriever(LoomRetrieverConfig(embedder=embedder, components=components))
+    async with MCPRuntime(RuntimeConfig(retriever=retriever)) as runtime:
         policy = RefreshPolicy(on_register=True)
-        await runtime.register_mcp("crm", crm_server(), refresh=policy)
-        await runtime.register_mcp("billing", billing_server(), refresh=policy)
-        await runtime.register_mcp("docs", docs_server(), refresh=policy)
+        for server_id, server in (
+            ("crm", crm_server()),
+            ("billing", billing_server()),
+            ("docs", docs_server()),
+        ):
+            await runtime.register(
+                RegisterServerRequest(server_id=server_id, target=server, refresh=policy)
+            )
         for request in REQUESTS:
-            matches = await runtime.retrieve(request, limit=2)
+            matches = await runtime.retrieve(RetrieveRequest(query=request, limit=2))
             print(f"{request!r}: {[match.capability_id for match in matches]}")
 
 

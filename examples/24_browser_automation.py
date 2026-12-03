@@ -19,7 +19,16 @@ import tempfile
 from fastmcp.client.transports import NpxStdioTransport
 from mcp import types
 
-from mcp_capability_router import CapabilityType, MCPRuntime, RefreshPolicy, ResiliencePolicy
+from mcp_capability_router import (
+    CapabilityType,
+    ExecuteRequest,
+    MCPRuntime,
+    RefreshPolicy,
+    RegisterServerRequest,
+    ResiliencePolicy,
+    RetrieveRequest,
+    RuntimeConfig,
+)
 
 PAGE = "data:text/html,<title>Release notes</title><h1>1.0.0</h1>"
 
@@ -30,20 +39,31 @@ async def main(browser: str) -> None:
             "@playwright/mcp@latest",
             ["--headless", "--isolated", "--browser", browser, "--output-dir", output],
         )
-        async with MCPRuntime(resilience=ResiliencePolicy(operation_timeout=180)) as runtime:
-            await runtime.register_mcp("browser", server, refresh=RefreshPolicy(on_register=True))
+        config = RuntimeConfig(resilience=ResiliencePolicy(operation_timeout=180))
+        async with MCPRuntime(config) as runtime:
+            await runtime.register(
+                RegisterServerRequest(
+                    server_id="browser", target=server, refresh=RefreshPolicy(on_register=True)
+                )
+            )
             tools = await runtime.registry.list(type=CapabilityType.TOOL)
             print(f"discovered {len(tools)} tools")
             for request in ("navigate to a URL", "take a screenshot of the page"):
-                [match] = await runtime.retrieve(request, type=CapabilityType.TOOL, limit=1)
+                [match] = await runtime.retrieve(
+                    RetrieveRequest(query=request, type=CapabilityType.TOOL, limit=1)
+                )
                 print(f"{request!r} -> {match.name}")
-            result = await runtime.execute("browser:tool:browser_navigate", {"url": PAGE})
+            result = await runtime.execute(
+                ExecuteRequest(
+                    capability_id="browser:tool:browser_navigate", arguments={"url": PAGE}
+                )
+            )
             text = "\n".join(
                 block.text for block in result.content if isinstance(block, types.TextContent)
             )
             title = next(line for line in text.splitlines() if line.startswith("- Page Title:"))
             print(title.removeprefix("- ").strip())
-            await runtime.execute("browser:tool:browser_close", {})
+            await runtime.execute(ExecuteRequest(capability_id="browser:tool:browser_close"))
 
 
 if __name__ == "__main__":

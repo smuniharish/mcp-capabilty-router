@@ -16,6 +16,7 @@ from mcp_capability_router import (
     Operation,
     OperationContext,
     ResiliencePolicy,
+    RuntimeConfig,
     ServerUnavailableError,
     is_retryable,
 )
@@ -26,10 +27,7 @@ CONTEXT = OperationContext(server_id="s", operation=Operation.READ_RESOURCE)
 
 def pipeline(**options: Any) -> OperationPipeline:
     instance = OperationPipeline(
-        max_concurrency=4,
-        policy=ResiliencePolicy(**options),
-        interceptors=(),
-        metrics_sink=None,
+        RuntimeConfig(max_concurrency=4, resilience=ResiliencePolicy(**options), tracing="off")
     )
     instance.add_server("s", None)
     return instance

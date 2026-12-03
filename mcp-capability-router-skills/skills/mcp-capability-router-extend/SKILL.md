@@ -8,10 +8,10 @@ description: >-
   Do not use it for ordinary router configuration or agent integration
   (use mcp-capability-router), building MCP servers, or unrelated database work.
 license: Apache-2.0
-compatibility: Python 3.12 through 3.14, mcp-capability-router 2.0, async backend APIs.
+compatibility: Python 3.12 through 3.14, mcp-capability-router 3.0, async backend APIs.
 metadata:
   author: S. Muni Harish
-  version: "2.0.1"
+  version: "3.0.0"
   documentation: https://mcp-capabilty-router.readthedocs.io/
 ---
 

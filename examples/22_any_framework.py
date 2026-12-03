@@ -22,7 +22,14 @@ from mcp import types
 from openai import AsyncOpenAI
 from openai.types.chat import ChatCompletionFunctionToolParam
 
-from mcp_capability_router import MCPCapabilityRouterError, MCPRuntime, RefreshPolicy, RoutedTool
+from mcp_capability_router import (
+    MCPCapabilityRouterError,
+    MCPRuntime,
+    RefreshPolicy,
+    RegisterServerRequest,
+    RoutedTool,
+    RouteToolsRequest,
+)
 
 QUESTION = "Find the customer Globex and tell me which of their invoices are open."
 
@@ -51,11 +58,19 @@ async def run(tool: RoutedTool, arguments: str) -> str:
 async def main(client: AsyncOpenAI, model: str) -> None:
     async with MCPRuntime() as runtime:
         policy = RefreshPolicy(on_register=True)
-        await runtime.register_mcp("crm", crm_server(), refresh=policy)
-        await runtime.register_mcp("billing", billing_server(), refresh=policy)
-        await runtime.register_mcp("docs", docs_server(), refresh=policy)
+        for server_id, server in (
+            ("crm", crm_server()),
+            ("billing", billing_server()),
+            ("docs", docs_server()),
+        ):
+            await runtime.register(
+                RegisterServerRequest(server_id=server_id, target=server, refresh=policy)
+            )
 
-        tools = {tool.name: tool for tool in await runtime.route_tools(QUESTION, limit=3)}
+        tools = {
+            tool.name: tool
+            for tool in await runtime.route_tools(RouteToolsRequest(query=QUESTION, limit=3))
+        }
         print(f"routed tools: {sorted(tools)}")
         messages: list[Any] = [
             {"role": "system", "content": "You are a support assistant. Use the tools."},
@@ -86,5 +101,10 @@ async def main(client: AsyncOpenAI, model: str) -> None:
         print("no answer after six model calls")
 
 
+async def _run() -> None:
+    async with AsyncOpenAI() as client:
+        await main(client, os.environ["MCP_ROUTER_EXAMPLE_OPENAI_MODEL"])
+
+
 if __name__ == "__main__":
-    asyncio.run(main(AsyncOpenAI(), os.environ["MCP_ROUTER_EXAMPLE_OPENAI_MODEL"]))
+    asyncio.run(_run())

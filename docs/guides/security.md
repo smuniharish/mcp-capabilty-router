@@ -14,8 +14,8 @@ Runtimes share nothing, so create one per tenant, agent, or trust boundary:
 
 ```python
 async with MCPRuntime() as tenant_a, MCPRuntime() as tenant_b:
-    await tenant_a.register_mcp("crm", crm_for(tenant="a"))
-    await tenant_b.register_mcp("crm", crm_for(tenant="b"))
+    await tenant_a.register(RegisterServerRequest(server_id="crm", target=crm_for(tenant="a")))
+    await tenant_b.register(RegisterServerRequest(server_id="crm", target=crm_for(tenant="b")))
 ```
 
 A tenant can retrieve and call only the capabilities of its own runtime. Sharing is
@@ -25,8 +25,9 @@ of the same service.
 
 ## Handle credentials
 
-- Pass credentials through the target of `register_mcp`, such as
-  `Client(url, auth=token)` or transport headers. Never put them in tool arguments,
+- Pass credentials through the registration request, such as
+  `client_options={"auth": token}`, a `Client(url, auth=token)` target, or transport
+  headers. Never put them in tool arguments,
   prompts, or capability metadata, which models can see.
 - Give each tenant its own credentials in its own runtime.
 - For short-lived tokens, register a factory that reads the current token. The runtime
@@ -35,14 +36,15 @@ of the same service.
 ```python
 from fastmcp import Client
 
-from mcp_capability_router import FastMCPAdapter
+from mcp_capability_router import FastMCPAdapter, FastMCPConfig, RegisterServerRequest
 
 
 def crm_adapter() -> FastMCPAdapter:
-    return FastMCPAdapter(Client("https://crm.example.com/mcp", auth=vault.token("crm")))
+    client = Client("https://crm.example.com/mcp", auth=vault.token("crm"))
+    return FastMCPAdapter(FastMCPConfig(target=client))
 
 
-await runtime.register_server("crm", crm_adapter)
+await runtime.register(RegisterServerRequest(server_id="crm", adapter_factory=crm_adapter))
 ```
 
 The router does not deliberately include tool arguments or results in its log
@@ -50,7 +52,8 @@ messages, and its metrics carry identifiers such as server IDs, operation names,
 outcomes, and states. Exceptions and third-party logs can still contain sensitive
 data: use non-sensitive identifiers and configure redaction and access controls.
 Router tracing captures tool arguments and results by default when spans are recorded.
-Set `MCPRuntime(capture_tool_content=False)` to omit them from router spans, and
+Set `RuntimeConfig(telemetry=OpenTelemetryConfig(capture_tool_content=False))` to
+omit them from router spans, and
 configure other instrumentation separately. See [Observability](observability.md)
 for details and limitations.
 
@@ -71,10 +74,13 @@ from fastmcp import FastMCP
 
 from mcp_capability_router import (
     AuthorizationError,
+    ExecuteRequest,
     MCPRuntime,
     Operation,
     OperationContext,
     RefreshPolicy,
+    RegisterServerRequest,
+    RuntimeConfig,
     Tool,
 )
 
@@ -106,12 +112,20 @@ async def read_only(context: OperationContext, call_next: Callable[[], Awaitable
 
 
 async def main() -> None:
-    async with MCPRuntime(interceptors=[read_only]) as runtime:
-        await runtime.register_mcp("crm", crm, refresh=RefreshPolicy(on_register=True))
-        result = await runtime.execute("crm:tool:find_customer", {"name": "Acme"})
+    async with MCPRuntime(RuntimeConfig(interceptors=[read_only])) as runtime:
+        await runtime.register(
+            RegisterServerRequest(
+                server_id="crm", target=crm, refresh=RefreshPolicy(on_register=True)
+            )
+        )
+        result = await runtime.execute(
+            ExecuteRequest(capability_id="crm:tool:find_customer", arguments={"name": "Acme"})
+        )
         print(result.data)
         try:
-            await runtime.execute("crm:tool:delete_customer", {"name": "Acme"})
+            await runtime.execute(
+                ExecuteRequest(capability_id="crm:tool:delete_customer", arguments={"name": "Acme"})
+            )
         except AuthorizationError as error:
             print(f"rejected: {error}")
 
@@ -131,8 +145,8 @@ IDs where it matters.
 
 Other controls:
 
-- Scope an agent to the servers it needs with `route_tools(..., server_id=...)`,
-  `CapabilityRoutingMiddleware(runtime, server_id=...)`, or a separate runtime.
+- Scope an agent to the servers it needs with `RouteToolsRequest(server_id=...)`,
+  `CapabilityRoutingConfig(runtime=runtime, server_id=...)`, or a separate runtime.
 - Hide tools from routing with `where`, such as `where=lambda tool: not tool.destructive`.
 - Require a human approval for destructive tools with LangChain's
   `HumanInTheLoopMiddleware`; see

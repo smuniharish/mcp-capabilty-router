@@ -14,6 +14,7 @@ Requires the `langchain` extra and a chat model, named as for
 import asyncio
 import os
 
+import httpx
 from common import billing_server, crm_server, docs_server
 from fastmcp import Client
 from langchain.agents import create_agent
@@ -21,7 +22,7 @@ from langchain.chat_models import init_chat_model
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, ToolMessage
 
-from mcp_capability_router import MCPRuntime, RefreshPolicy
+from mcp_capability_router import GatewayConfig, MCPRuntime, RefreshPolicy, RegisterServerRequest
 from mcp_capability_router.integrations.langchain import mcp_client_tools
 
 QUESTION = "Refund 100 of invoice inv-1."
@@ -30,11 +31,16 @@ QUESTION = "Refund 100 of invoice inv-1."
 async def main(model: BaseChatModel) -> None:
     async with MCPRuntime() as runtime:
         policy = RefreshPolicy(on_register=True)
-        await runtime.register_mcp("crm", crm_server(), refresh=policy)
-        await runtime.register_mcp("billing", billing_server(), refresh=policy)
-        await runtime.register_mcp("docs", docs_server(), refresh=policy)
+        for server_id, server in (
+            ("crm", crm_server()),
+            ("billing", billing_server()),
+            ("docs", docs_server()),
+        ):
+            await runtime.register(
+                RegisterServerRequest(server_id=server_id, target=server, refresh=policy)
+            )
 
-        async with Client(runtime.as_mcp_server(max_results=3)) as client:
+        async with Client(runtime.as_mcp_server(GatewayConfig(max_results=3))) as client:
             agent = create_agent(
                 model,
                 tools=await mcp_client_tools(client),
@@ -52,5 +58,13 @@ async def main(model: BaseChatModel) -> None:
             print(f"answer: {answer.text}")
 
 
+async def _run() -> None:
+    # The model gets an HTTP client it does not own, so the example closes it.
+    async with httpx.AsyncClient() as http_client:
+        await main(
+            init_chat_model(os.environ["MCP_ROUTER_EXAMPLE_MODEL"], http_async_client=http_client)
+        )
+
+
 if __name__ == "__main__":
-    asyncio.run(main(init_chat_model(os.environ["MCP_ROUTER_EXAMPLE_MODEL"])))
+    asyncio.run(_run())

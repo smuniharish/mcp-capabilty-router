@@ -14,6 +14,7 @@ from mcp_capability_router import (
     DiscoveryError,
     FailureCategory,
     ServerError,
+    ServerRequest,
     categorize_failure,
     errors,
     is_retryable,
@@ -23,7 +24,6 @@ from mcp_capability_router._internal.discovery import discover_capabilities
 from mcp_capability_router._internal.naming import (
     qualified_tool_name,
     split_qualified_tool_name,
-    validate_server_id,
 )
 from mcp_capability_router._internal.translation import translate_error
 from tests.support import FakeAdapter, mcp_tool
@@ -77,7 +77,7 @@ def test_mcp_errors_always_translate(code: int) -> None:
 
 @given(SERVER_IDS, st.text(min_size=1, max_size=40))
 def test_qualified_names_round_trip(server_id: str, name: str) -> None:
-    assert validate_server_id(server_id) == server_id
+    assert ServerRequest(server_id=server_id).server_id == server_id
     qualified = qualified_tool_name(server_id, name)
     assert (server_id, name) in split_qualified_tool_name(qualified, [server_id])
 

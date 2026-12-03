@@ -10,10 +10,10 @@ description: >-
   implement custom extension backends (use mcp-capability-router-extend), or
   call one fixed tool with a plain client.
 license: Apache-2.0
-compatibility: Python 3.12 through 3.14, mcp-capability-router 2.0, async application lifecycle.
+compatibility: Python 3.12 through 3.14, mcp-capability-router 3.0, async application lifecycle.
 metadata:
   author: S. Muni Harish
-  version: "2.0.1"
+  version: "3.0.0"
   documentation: https://mcp-capabilty-router.readthedocs.io/
 ---
 
@@ -62,8 +62,12 @@ For application-owned stores and other extension points, see
   `mcp_capability_router.otel`; conformance suites from `mcp_capability_router.testing`.
 - Subclass ABCs; interceptors may also be plain async functions.
 - Everything is async: `await` every runtime call and invoke agents with `ainvoke`.
+- Every runtime method takes one immutable request model, such as
+  `RegisterServerRequest`, `RetrieveRequest`, `RouteToolsRequest`, or `ExecuteRequest`;
+  the runtime itself takes a `RuntimeConfig`. Invalid values raise
+  `pydantic.ValidationError` when the model is created.
 - Registration is lazy unless `RefreshPolicy(on_register=True)` is supplied.
-  Discover before retrieving, or use `query`/`route_tools` with `on_query_miss=True`.
+  Discover before retrieving, or use `retrieve`/`route_tools` with `on_query_miss=True`.
 - Use registry capability IDs, including resource URIs.
 - Tool calls return FastMCP `CallToolResult`: use `.data`, `.structured_content`,
   and `.content`.
@@ -88,7 +92,14 @@ import asyncio
 
 from fastmcp import FastMCP
 
-from mcp_capability_router import MCPRuntime, RefreshPolicy, ResiliencePolicy
+from mcp_capability_router import (
+    MCPRuntime,
+    RefreshPolicy,
+    RegisterServerRequest,
+    ResiliencePolicy,
+    RouteToolsRequest,
+    RuntimeConfig,
+)
 
 weather = FastMCP("weather")
 
@@ -100,9 +111,14 @@ async def forecast(city: str) -> str:
 
 
 async def main() -> None:
-    async with MCPRuntime(resilience=ResiliencePolicy(operation_timeout=30)) as runtime:
-        await runtime.register_mcp("weather", weather, refresh=RefreshPolicy(on_register=True))
-        [tool] = await runtime.route_tools("forecast for Paris", limit=1)
+    config = RuntimeConfig(resilience=ResiliencePolicy(operation_timeout=30))
+    async with MCPRuntime(config) as runtime:
+        await runtime.register(
+            RegisterServerRequest(
+                server_id="weather", target=weather, refresh=RefreshPolicy(on_register=True)
+            )
+        )
+        [tool] = await runtime.route_tools(RouteToolsRequest(query="forecast for Paris", limit=1))
         result = await tool({"city": "Paris"})
         print(result.data)
 

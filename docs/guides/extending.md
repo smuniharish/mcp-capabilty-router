@@ -1,18 +1,19 @@
 # Extending the router
 
 Subclass the relevant abstract base class and implement its async methods.
-Registries and retrievers are checked when the runtime is constructed; adapters
-are checked when their factories run. Invalid objects raise `ConfigurationError`.
+Registries, retrievers, and interceptors are checked when their configuration is
+created, and invalid objects raise `pydantic.ValidationError`; adapters are checked
+when their factories run, and an invalid adapter raises `ConfigurationError`.
 Interceptors may be an `Interceptor` subclass or a plain async function.
 
 | Extension | Contract | Supplied with |
 | --- | --- | --- |
-| Capability metadata | `CapabilityRegistry` | `MCPRuntime(registry=...)` |
-| Candidate rankings | `CapabilityRetriever` | `MCPRuntime(retriever=...)` |
-| Server transport | `MCPAdapter` | `register_server(server_id, factory)` |
-| Operation middleware | `Interceptor` or async function | `MCPRuntime(interceptors=[...])` |
-| Cached tool results | `ResultCacheStore` | `ToolResultCache(store=...)` |
-| Refresh state | refresh-engine `StateStore` | Policy or runtime store factory |
+| Capability metadata | `CapabilityRegistry` | `RuntimeConfig(registry=...)` |
+| Candidate rankings | `CapabilityRetriever` | `RuntimeConfig(retriever=...)` |
+| Server transport | `MCPAdapter` | `RegisterServerRequest(server_id=..., adapter_factory=...)` |
+| Operation middleware | `Interceptor` or async function | `RuntimeConfig(interceptors=[...])` |
+| Cached tool results | `ResultCacheStore` | `ToolResultCache(ToolResultCacheConfig(store=...))` |
+| Refresh state | refresh-engine `StateStore` | `RefreshPolicy.state_store` or `RuntimeConfig.state_store_factory` |
 
 ## Registries
 
@@ -42,7 +43,13 @@ dense rankings with RetrievalLoom. To rank with another embedding model or servi
 subclass `Embedder` instead of `CapabilityRetriever`:
 
 ```python
-from mcp_capability_router import Embedder, LoomRetriever, MCPRuntime
+from mcp_capability_router import (
+    Embedder,
+    LoomRetriever,
+    LoomRetrieverConfig,
+    MCPRuntime,
+    RuntimeConfig,
+)
 
 
 class ServiceEmbedder(Embedder):
@@ -54,7 +61,8 @@ class ServiceEmbedder(Embedder):
         return vector
 
 
-runtime = MCPRuntime(retriever=LoomRetriever(embedder=ServiceEmbedder()))
+retriever = LoomRetriever(LoomRetrieverConfig(embedder=ServiceEmbedder()))
+runtime = MCPRuntime(RuntimeConfig(retriever=retriever))
 ```
 
 See [Retrieval](retrieval.md) for durable and shared indexes, LangChain vector stores, and
@@ -63,7 +71,8 @@ rerankers.
 ## Adapters
 
 Subclass `MCPAdapter`; see [Write a custom adapter](servers.md#write-a-custom-adapter).
-Factories take no arguments and may return an adapter directly or awaitably.
+Pass the factory as `RegisterServerRequest.adapter_factory`. Factories take no
+arguments and may return an adapter directly or awaitably.
 `FastMCPAdapter` can be subclassed when only one transport behavior needs changing.
 Raise the router's classified exceptions so retry and circuit policies work.
 
@@ -78,7 +87,13 @@ import logging
 import time
 from typing import Any
 
-from mcp_capability_router import CallNext, Interceptor, MCPRuntime, OperationContext
+from mcp_capability_router import (
+    CallNext,
+    Interceptor,
+    MCPRuntime,
+    OperationContext,
+    RuntimeConfig,
+)
 
 audit_log = logging.getLogger("audit")
 
@@ -97,11 +112,12 @@ class Audit(Interceptor):
             )
 
 
-runtime = MCPRuntime(interceptors=[Audit()])
+runtime = MCPRuntime(RuntimeConfig(interceptors=[Audit()]))
 ```
 
 Use `AuthorizationError` to reject a call. The runtime adds the
-built-in `OpenTelemetryInterceptor` for tracing; use `ToolResultCache` for read-only caching;
+built-in `OpenTelemetryInterceptor` for tracing, configured by `RuntimeConfig.telemetry`;
+use `ToolResultCache` for read-only caching;
 see [Observability](observability.md) and [Customization](customization.md).
 
 ## Conformance tests

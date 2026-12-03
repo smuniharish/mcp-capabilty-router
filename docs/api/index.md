@@ -13,17 +13,17 @@ from mcp_capability_router.integrations.langchain import CapabilityRoutingMiddle
 
 | Page | Contents |
 | --- | --- |
-| [Runtime](runtime.md) | `MCPRuntime` and `RoutedTool` |
-| [Capabilities](models.md) | `Capability`, `Tool`, `Resource`, `Prompt`, `PromptArgument`, `CapabilityType`, `HealthState`, and `make_capability_id` |
+| [Runtime](runtime.md) | `MCPRuntime`, `RuntimeConfig`, `RoutedTool`, and the request models such as `RegisterServerRequest` and `RetrieveRequest` |
+| [Capabilities](models.md) | `Capability`, `Tool`, `Resource`, `Prompt`, `PromptArgument`, `CapabilityType`, `HealthState`, `make_capability_id`, and `capability_server_id` |
 | [Refresh policies](refresh.md) | `RefreshPolicy` and `RefreshEventSource` |
-| [Retrieval](retrieval.md) | `LoomRetriever`, `Embedder`, and `document_text` |
+| [Retrieval](retrieval.md) | `LoomRetriever`, `LoomRetrieverConfig`, `Embedder`, and `document_text` |
 | [Registries](registry.md) | `InMemoryRegistry` |
-| [FastMCP adapter](adapters.md) | `FastMCPAdapter` and `FastMCPTarget` |
-| [Gateway](gateway.md) | `GatewayMode`, `RouterProvider`, and `RouterSearchTransform` |
-| [Integrations](integrations.md) | `CapabilityRoutingMiddleware`, `to_langchain_tool`, `mcp_client_tools`, `LangChainEmbedder`, and `VectorStoreRetriever` |
+| [FastMCP adapter](adapters.md) | `FastMCPAdapter`, `FastMCPConfig`, and `FastMCPTarget` |
+| [Gateway](gateway.md) | `GatewayMode`, `GatewayConfig`, `RouterProvider`, `RouterSearchTransform`, and `RouterSearchConfig` |
+| [Integrations](integrations.md) | `CapabilityRoutingMiddleware`, `CapabilityRoutingConfig`, `to_langchain_tool`, `mcp_client_tools`, `LangChainEmbedder`, `VectorStoreRetriever`, and `VectorStoreRetrieverConfig` |
 | [Extension contracts](contracts.md) | `MCPAdapter`, `CapabilityRegistry`, `CapabilityRetriever`, `Interceptor`, `Operation`, and `OperationContext` |
 | [Resilience](resilience.md) | `ResiliencePolicy`, `FailureCategory`, `categorize_failure`, and `is_retryable` |
-| [Caching, tracing, and testing](extensions.md) | `ToolResultCache`, `ResultCacheStore`, `TracingMode`, `OpenTelemetryInterceptor`, `INSTRUMENTATION_NAME`, and the conformance suites |
+| [Caching, tracing, and testing](extensions.md) | `ToolResultCache`, `ToolResultCacheConfig`, `ResultCacheStore`, `TracingMode`, `OpenTelemetryConfig`, `OpenTelemetryInterceptor`, `INSTRUMENTATION_NAME`, and the conformance suites |
 | [Exceptions](errors.md) | The exception hierarchy |
 
 The package follows [semantic versioning](https://semver.org). The names listed in

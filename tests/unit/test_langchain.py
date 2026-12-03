@@ -16,22 +16,28 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.tools import tool as lc_tool
 from langchain_core.vectorstores import InMemoryVectorStore, VectorStore
 from mcp import types
-from pydantic import Field
+from pydantic import Field, ValidationError
 
 from mcp_capability_router import (
     CapabilityRetriever,
     ConfigurationError,
+    ExecuteRequest,
     LoomRetriever,
+    LoomRetrieverConfig,
     MCPRuntime,
     RefreshPolicy,
+    RegisterServerRequest,
     RoutedTool,
     ServerConnectionError,
     Tool,
+    ToolRequest,
 )
 from mcp_capability_router.integrations.langchain import (
+    CapabilityRoutingConfig,
     CapabilityRoutingMiddleware,
     LangChainEmbedder,
     VectorStoreRetriever,
+    VectorStoreRetrieverConfig,
     _latest_user_text,
     mcp_client_tools,
     to_langchain_tool,
@@ -71,9 +77,21 @@ def billing() -> FakeAdapter:
 async def runtime() -> AsyncIterator[MCPRuntime]:
     async with MCPRuntime() as instance:
         policy = RefreshPolicy(on_register=True)
-        await instance.register_server("crm", crm, refresh=policy)
-        await instance.register_server("billing", billing, refresh=policy)
+        await instance.register(
+            RegisterServerRequest(server_id="crm", adapter_factory=crm, refresh=policy)
+        )
+        await instance.register(
+            RegisterServerRequest(server_id="billing", adapter_factory=billing, refresh=policy)
+        )
         yield instance
+
+
+def middleware(runtime: MCPRuntime, **options: Any) -> CapabilityRoutingMiddleware:
+    return CapabilityRoutingMiddleware(CapabilityRoutingConfig(runtime=runtime, **options))
+
+
+def vector_retriever(embeddings: Embeddings | None = None, **options: Any) -> VectorStoreRetriever:
+    return VectorStoreRetriever(VectorStoreRetrieverConfig(embeddings=embeddings, **options))
 
 
 def tool_call(name: str, args: dict[str, Any], call_id: str = "call-1") -> dict[str, Any]:
@@ -88,8 +106,8 @@ class StubRuntime(MCPRuntime):
         self.outcome = outcome
         self.received: list[Any] = []
 
-    async def execute(self, capability_id: str, arguments: Any = None) -> Any:
-        self.received.append(arguments)
+    async def execute(self, request: ExecuteRequest) -> Any:
+        self.received.append(dict(request.arguments))
         if isinstance(self.outcome, BaseException):
             raise self.outcome
         return self.outcome
@@ -106,7 +124,9 @@ class TestToLangChainTool:
             to_langchain_tool(object())  # type: ignore[arg-type]
 
     async def test_describes_the_routed_tool(self, runtime: MCPRuntime) -> None:
-        converted = to_langchain_tool(await runtime.tool("crm:tool:search"), name="crm_search")
+        converted = to_langchain_tool(
+            await runtime.tool(ToolRequest(capability_id="crm:tool:search", name="crm_search"))
+        )
         assert (converted.name, converted.description) == ("crm_search", "Search customer records")
         assert converted.metadata == {"capability_id": "crm:tool:search", "server_id": "crm"}
         assert converted.args_schema == SEARCH_SCHEMA
@@ -175,7 +195,9 @@ class TestToLangChainTool:
     async def test_reports_router_errors_to_the_model(self, runtime: MCPRuntime) -> None:
         adapter = await runtime._servers["crm"].handle.adapter()
         adapter.failures["call_tool"] = [ServerConnectionError("crm is down")]  # type: ignore[attr-defined]
-        converted = to_langchain_tool(await runtime.tool("crm:tool:search"))
+        converted = to_langchain_tool(
+            await runtime.tool(ToolRequest(capability_id="crm:tool:search"))
+        )
         message = await converted.ainvoke(tool_call("search", {"q": "acme"}))
         assert message.status == "error"
         assert message.content == "ServerConnectionError: crm is down"
@@ -283,15 +305,15 @@ class TestMiddleware:
         ("options", "message"),
         [
             ({"limit": 0}, "limit"),
-            ({"server_id": "bad id"}, "invalid server ID"),
+            ({"server_id": "bad id"}, "server_id"),
             ({"where": 42}, "where"),
         ],
     )
     def test_rejects_invalid_options(
         self, runtime: MCPRuntime, options: dict[str, Any], message: str
     ) -> None:
-        with pytest.raises(ConfigurationError, match=message):
-            CapabilityRoutingMiddleware(runtime, **options)
+        with pytest.raises(ValidationError, match=message):
+            CapabilityRoutingConfig(runtime=runtime, **options)
 
     async def test_routes_only_relevant_tools_with_qualified_names(
         self, runtime: MCPRuntime
@@ -302,9 +324,7 @@ class TestMiddleware:
                 AIMessage(content="Found acme."),
             ]
         )
-        agent = create_agent(
-            model, tools=[], middleware=[CapabilityRoutingMiddleware(runtime, limit=2)]
-        )
+        agent = create_agent(model, tools=[], middleware=[middleware(runtime, limit=2)])
         result = await agent.ainvoke({"messages": [HumanMessage("search for acme")]})
         assert model.calls[0] == ["billing_search", "crm_search"]
         [message] = tool_messages(result)
@@ -328,11 +348,7 @@ class TestMiddleware:
         agent = create_agent(
             model,
             tools=[search],
-            middleware=[
-                CapabilityRoutingMiddleware(
-                    runtime, server_id="crm", where=lambda item: item.destructive
-                )
-            ],
+            middleware=[middleware(runtime, server_id="crm", where=lambda item: item.destructive)],
         )
         result = await agent.ainvoke({"messages": [HumanMessage("search and delete")]})
         assert model.calls[0] == ["search", "delete"]
@@ -342,7 +358,8 @@ class TestMiddleware:
     async def test_passes_through_requests_without_a_query_or_routed_tool(
         self, runtime: MCPRuntime
     ) -> None:
-        middleware = CapabilityRoutingMiddleware(runtime)
+        routing = middleware(runtime)
+        assert routing.config.runtime is runtime
         model = ScriptedChatModel(responses=[])
         request = ModelRequest(
             model=model,
@@ -357,7 +374,7 @@ class TestMiddleware:
             seen.append(forwarded)
             return "response"
 
-        assert await middleware.awrap_model_call(request, handler) == "response"
+        assert await routing.awrap_model_call(request, handler) == "response"
         assert seen == [request]
         unmatched = ModelRequest(
             model=model,
@@ -366,7 +383,7 @@ class TestMiddleware:
             state={"messages": []},
             runtime=None,
         )
-        assert await middleware.awrap_model_call(unmatched, handler) == "response"
+        assert await routing.awrap_model_call(unmatched, handler) == "response"
         assert seen[-1] is unmatched
 
         @lc_tool
@@ -386,26 +403,34 @@ class TestMiddleware:
             state={},
             runtime=None,  # type: ignore[arg-type]
         )
-        await middleware.awrap_tool_call(known, run)
+        await routing.awrap_tool_call(known, run)
         unknown = ToolCallRequest(
             tool_call=tool_call("crm_unknown", {}),  # type: ignore[arg-type]
             tool=None,
             state={},
             runtime=None,  # type: ignore[arg-type]
         )
-        await middleware.awrap_tool_call(unknown, run)
+        await routing.awrap_tool_call(unknown, run)
         assert [call.tool for call in calls] == [static, None]
 
     async def test_reports_ambiguous_tool_names(self) -> None:
         async with MCPRuntime() as runtime:
             policy = RefreshPolicy(on_register=True)
-            await runtime.register_server(
-                "a", lambda: FakeAdapter(tools=[mcp_tool("b_x")]), refresh=policy
+            await runtime.register(
+                RegisterServerRequest(
+                    server_id="a",
+                    adapter_factory=lambda: FakeAdapter(tools=[mcp_tool("b_x")]),
+                    refresh=policy,
+                )
             )
-            await runtime.register_server(
-                "a_b", lambda: FakeAdapter(tools=[mcp_tool("x")]), refresh=policy
+            await runtime.register(
+                RegisterServerRequest(
+                    server_id="a_b",
+                    adapter_factory=lambda: FakeAdapter(tools=[mcp_tool("x")]),
+                    refresh=policy,
+                )
             )
-            middleware = CapabilityRoutingMiddleware(runtime)
+            routing = middleware(runtime)
             request = ToolCallRequest(
                 tool_call={"name": "a_b_x", "args": {}, "id": None, "type": "tool_call"},
                 tool=None,
@@ -416,7 +441,7 @@ class TestMiddleware:
             async def run(forwarded: ToolCallRequest) -> ToolMessage:
                 raise AssertionError("must not run")
 
-            message = await middleware.awrap_tool_call(request, run)
+            message = await routing.awrap_tool_call(request, run)
             assert isinstance(message, ToolMessage)
             assert message.status == "error"
             assert "ambiguous between servers: a, a_b" in str(message.content)
@@ -482,7 +507,7 @@ class TestLangChainEmbedder:
             LangChainEmbedder(object())  # type: ignore[arg-type]
 
     async def test_powers_the_loom_retriever(self) -> None:
-        retriever = LoomRetriever(embedder=LangChainEmbedder(WordEmbeddings()))
+        retriever = LoomRetriever(LoomRetrieverConfig(embedder=LangChainEmbedder(WordEmbeddings())))
         assert capability_ids(await retriever.retrieve("weather", catalog(), limit=1)) == [
             "s:tool:forecast"
         ]
@@ -491,34 +516,38 @@ class TestLangChainEmbedder:
 
 class TestVectorStoreRetriever:
     def test_implements_the_contract_and_validates_settings(self) -> None:
-        assert isinstance(VectorStoreRetriever(WordEmbeddings()), CapabilityRetriever)
+        embeddings = WordEmbeddings()
+        retriever = vector_retriever(embeddings)
+        assert isinstance(retriever, CapabilityRetriever)
+        assert retriever.config.embeddings is embeddings
         for value in (0, -1, True, 1.5):
-            with pytest.raises(ConfigurationError, match="fetch_k"):
-                VectorStoreRetriever(WordEmbeddings(), fetch_k=value)  # type: ignore[arg-type]
-            with pytest.raises(ConfigurationError, match="max_documents"):
-                VectorStoreRetriever(WordEmbeddings(), max_documents=value)  # type: ignore[arg-type]
-        with pytest.raises(ConfigurationError, match="embeddings or a vector_store"):
-            VectorStoreRetriever()
-        with pytest.raises(ConfigurationError, match="VectorStore"):
-            VectorStoreRetriever(vector_store=object())  # type: ignore[arg-type]
-        with pytest.raises(ConfigurationError, match="Embeddings"):
-            VectorStoreRetriever(object())  # type: ignore[arg-type]
+            with pytest.raises(ValidationError, match="fetch_k"):
+                vector_retriever(WordEmbeddings(), fetch_k=value)
+            with pytest.raises(ValidationError, match="max_documents"):
+                vector_retriever(WordEmbeddings(), max_documents=value)
+        with pytest.raises(ValidationError, match="embeddings or a vector_store"):
+            VectorStoreRetrieverConfig()
+        with pytest.raises(ValidationError, match="vector_store"):
+            VectorStoreRetrieverConfig(vector_store=object())  # type: ignore[arg-type]
+        with pytest.raises(ValidationError, match="embeddings"):
+            VectorStoreRetrieverConfig(embeddings=object())  # type: ignore[arg-type]
+        with pytest.raises(ValidationError, match="reranker"):
+            vector_retriever(WordEmbeddings(), reranker=object())
         store = ExternalStore(WordEmbeddings())
-        assert VectorStoreRetriever(vector_store=store).vector_store is store
+        config = VectorStoreRetrieverConfig(vector_store=store)
+        assert VectorStoreRetriever(config).vector_store is store
 
     async def test_ranks_candidates_by_similarity(self) -> None:
         embeddings = WordEmbeddings()
-        retriever = VectorStoreRetriever(embeddings)
+        retriever = vector_retriever(embeddings)
         assert await retriever.retrieve("x", [], limit=3) == []
         assert embeddings.queries == []
         ranked = await retriever.retrieve("read a file", catalog(), limit=2)
         assert capability_ids(ranked)[0] == "s:tool:read_file"
         assert len(ranked) == 2
-        with pytest.raises(ConfigurationError):
-            await retriever.retrieve("x", catalog(), limit=0)
 
     async def test_only_current_candidates_are_returned(self) -> None:
-        retriever = VectorStoreRetriever(WordEmbeddings())
+        retriever = vector_retriever(WordEmbeddings())
         await retriever.retrieve("email", catalog(), limit=3)
         notes = [resource("s", "resource://notes", "notes", tags=frozenset({"read"}))]
         assert capability_ids(await retriever.retrieve("email", notes, limit=3)) == [
@@ -527,7 +556,7 @@ class TestVectorStoreRetriever:
 
     async def test_capabilities_are_embedded_once_until_they_change(self) -> None:
         embeddings = WordEmbeddings()
-        retriever = VectorStoreRetriever(embeddings)
+        retriever = vector_retriever(embeddings)
         await retriever.retrieve("weather", catalog(), limit=1)
         await retriever.retrieve("email", catalog(), limit=1)
         assert len(embeddings.documents) == 3
@@ -537,28 +566,28 @@ class TestVectorStoreRetriever:
 
     async def test_reranker_reorders_the_fetched_matches(self) -> None:
         reranker = ReverseReranker()
-        retriever = VectorStoreRetriever(WordEmbeddings(), reranker=reranker, fetch_k=3)
+        retriever = vector_retriever(WordEmbeddings(), reranker=reranker, fetch_k=3)
         ranked = await retriever.retrieve("read a file", catalog(), limit=1)
         assert reranker.received[-1] == 3
         assert capability_ids(ranked) != ["s:tool:read_file"]
 
     async def test_least_recently_seen_vectors_are_evicted(self) -> None:
         embeddings = WordEmbeddings()
-        retriever = VectorStoreRetriever(embeddings, max_documents=2)
+        retriever = vector_retriever(embeddings, max_documents=2)
         first, second, third = catalog()
         await retriever.retrieve("x", [first, second], limit=2)
         await retriever.retrieve("x", [third], limit=1)
         assert set(retriever._texts) == {second.capability_id, third.capability_id}
         await retriever.retrieve("read", [first], limit=1)
         assert len(embeddings.documents) == 4
-        crowded = VectorStoreRetriever(WordEmbeddings(), max_documents=1)
+        crowded = vector_retriever(WordEmbeddings(), max_documents=1)
         assert len(await crowded.retrieve("x", catalog(), limit=3)) == 3
         assert len(crowded._texts) == 3
 
     async def test_failed_embedding_calls_leave_the_retriever_consistent(self) -> None:
         embeddings = WordEmbeddings()
         embeddings.failures = 1
-        retriever = VectorStoreRetriever(embeddings, max_documents=1)
+        retriever = vector_retriever(embeddings, max_documents=1)
         first, second, third = catalog()
         with pytest.raises(ConnectionError, match="rate limited"):
             await retriever.retrieve("read", [first], limit=1)
@@ -611,24 +640,24 @@ class TestPersistentVectorStores:
     async def test_a_restarted_retriever_reuses_stored_vectors(self) -> None:
         embeddings = WordEmbeddings()
         store = ExternalStore(embeddings)
-        first = VectorStoreRetriever(vector_store=store)
+        first = vector_retriever(vector_store=store)
         assert (await first.retrieve("send email", catalog(), limit=1))[0].name == "send_email"
         embedded = len(embeddings.documents)
-        second = VectorStoreRetriever(vector_store=store)
+        second = vector_retriever(vector_store=store)
         assert (await second.retrieve("read file", catalog(), limit=1))[0].name == "read_file"
         assert len(embeddings.documents) == embedded
 
     async def test_stores_without_lookups_re_embed(self) -> None:
         embeddings = WordEmbeddings()
         store = ExternalStore(embeddings, lookups=False)
-        await VectorStoreRetriever(vector_store=store).retrieve("notes", catalog(), limit=1)
+        await vector_retriever(vector_store=store).retrieve("notes", catalog(), limit=1)
         embedded = len(embeddings.documents)
-        await VectorStoreRetriever(vector_store=store).retrieve("notes", catalog(), limit=1)
+        await vector_retriever(vector_store=store).retrieve("notes", catalog(), limit=1)
         assert len(embeddings.documents) == 2 * embedded
 
     async def test_searches_widen_until_enough_candidates_match(self) -> None:
         store = ExternalStore(WordEmbeddings())
-        retriever = VectorStoreRetriever(vector_store=store)
+        retriever = vector_retriever(vector_store=store)
         others = [tool("other", f"weather_{index}", "weather forecast") for index in range(60)]
         await retriever.retrieve("weather", others, limit=1)
         wanted = catalog()

@@ -1,11 +1,11 @@
 """OpenTelemetry tracing of server operations.
 
 The runtime traces every server operation by default, through the
-`OpenTelemetryInterceptor` that it adds for its `tracing` mode. Tracing uses only
+`OpenTelemetryInterceptor` that it adds for its `RuntimeConfig.tracing` mode. Tracing uses only
 the OpenTelemetry API, so it records nothing until the application configures an
 OpenTelemetry SDK; provider configuration and shutdown remain application-owned.
 For metrics, pass a `refresh_engine.otel.OpenTelemetryMetricsSink` (the `otel`
-extra) as the runtime's `metrics`.
+extra) as `RuntimeConfig.metrics`.
 """
 
 from __future__ import annotations
@@ -17,12 +17,17 @@ from opentelemetry import trace
 from opentelemetry.trace import SpanKind, Status, StatusCode, Tracer, TracerProvider
 from pydantic import TypeAdapter
 
+from ._internal.model import Flag, FrozenModel
 from ._internal.version import VERSION
 from .contracts import CallNext, Interceptor, Operation, OperationContext
-from .errors import ConfigurationError
 from .models import Prompt, Resource, Tool
 
-__all__ = ["INSTRUMENTATION_NAME", "OpenTelemetryInterceptor", "TracingMode"]
+__all__ = [
+    "INSTRUMENTATION_NAME",
+    "OpenTelemetryConfig",
+    "OpenTelemetryInterceptor",
+    "TracingMode",
+]
 
 INSTRUMENTATION_NAME = "mcp_capability_router"
 """The instrumentation scope of the router's spans."""
@@ -64,6 +69,26 @@ def _record_content(span: trace.Span, attribute: str, value: Any) -> None:
         span.set_attribute(attribute, content)
 
 
+class OpenTelemetryConfig(FrozenModel):
+    """How `OpenTelemetryInterceptor` records spans.
+
+    Raises:
+        pydantic.ValidationError: If a value is invalid.
+    """
+
+    tracer: Tracer | None = None
+    """The tracer; the `mcp_capability_router` tracer of `tracer_provider` when
+    `None`."""
+
+    tracer_provider: TracerProvider | None = None
+    """The provider of the default tracer; the global tracer provider when `None`.
+    Ignored when `tracer` is given."""
+
+    capture_tool_content: Flag = True
+    """Record tool arguments and results as JSON in span attributes. They can
+    contain sensitive data; set to `False` to omit them."""
+
+
 class OpenTelemetryInterceptor(Interceptor):
     """Records a client span for every server operation.
 
@@ -73,59 +98,40 @@ class OpenTelemetryInterceptor(Interceptor):
     `mcp.resource.uri`, along with `mcp_capability_router.server_id`. A failed
     operation sets the span status to error, records the exception, and sets
     `error.type`. Tool arguments and results are recorded as JSON by default;
-    they can contain sensitive data. Disable capture with `capture_tool_content=False`.
+    they can contain sensitive data. Disable capture with
+    `OpenTelemetryConfig(capture_tool_content=False)`.
 
-    The runtime adds one as its outermost interceptor in the `"router"` and
-    `"all"` tracing modes, so its span covers the other interceptors and every
-    attempt of the operation. Pass one among the runtime's `interceptors` to
-    choose its tracer or its position instead; the runtime then adds none.
+    The runtime adds one, configured by `RuntimeConfig.telemetry`, as its
+    outermost interceptor in the `"router"` and `"all"` tracing modes, so its
+    span covers the other interceptors and every attempt of the operation. Pass
+    one among `RuntimeConfig.interceptors` to choose its position instead; the
+    runtime then adds none.
 
     Example:
         ```python
         from opentelemetry import trace
 
-        runtime = MCPRuntime(interceptors=[OpenTelemetryInterceptor(trace.get_tracer("my-agent"))])
+        interceptor = OpenTelemetryInterceptor(
+            OpenTelemetryConfig(tracer=trace.get_tracer("my-agent"))
+        )
+        runtime = MCPRuntime(RuntimeConfig(interceptors=[interceptor]))
         ```
     """
 
-    def __init__(
-        self,
-        tracer: Tracer | None = None,
-        *,
-        tracer_provider: TracerProvider | None = None,
-        capture_tool_content: bool = True,
-    ) -> None:
-        """Create an interceptor that records spans with `tracer`.
-
-        Args:
-            tracer: The tracer; the `mcp_capability_router` tracer of
-                `tracer_provider` when `None`.
-            tracer_provider: The provider of the default tracer; the global
-                tracer provider when `None`. Ignored when `tracer` is given.
-            capture_tool_content: Record tool arguments and results in span
-                attributes. Disable this to avoid exporting tool content.
-
-        Raises:
-            ConfigurationError: If `tracer` is not an OpenTelemetry tracer or
-                `tracer_provider` is not an OpenTelemetry tracer provider.
-        """
-        if tracer is not None and not isinstance(tracer, Tracer):
-            msg = f"tracer {tracer!r} is not an opentelemetry.trace.Tracer"
-            raise ConfigurationError(msg)
-        if tracer_provider is not None and not isinstance(tracer_provider, TracerProvider):
-            msg = (
-                f"tracer_provider {tracer_provider!r} is not an opentelemetry.trace.TracerProvider"
-            )
-            raise ConfigurationError(msg)
-        if not isinstance(capture_tool_content, bool):
-            msg = "capture_tool_content must be a bool"
-            raise ConfigurationError(msg)
-        self._capture_tool_content = capture_tool_content
+    def __init__(self, config: OpenTelemetryConfig | None = None) -> None:
+        """Create an interceptor; `OpenTelemetryConfig()` when `config` is `None`."""
+        config = config if config is not None else OpenTelemetryConfig()
+        self._config = config
         self._tracer = (
-            tracer
-            if tracer is not None
-            else trace.get_tracer(INSTRUMENTATION_NAME, VERSION, tracer_provider)
+            config.tracer
+            if config.tracer is not None
+            else trace.get_tracer(INSTRUMENTATION_NAME, VERSION, config.tracer_provider)
         )
+
+    @property
+    def config(self) -> OpenTelemetryConfig:
+        """The configuration of the interceptor."""
+        return self._config
 
     async def __call__(self, context: OperationContext, call_next: CallNext, /) -> Any:
         """Run the operation inside a span."""
@@ -157,7 +163,7 @@ class OpenTelemetryInterceptor(Interceptor):
             set_status_on_exception=False,
         ) as span:
             capture = (
-                self._capture_tool_content
+                self._config.capture_tool_content
                 and context.operation is Operation.CALL_TOOL
                 and span.is_recording()
             )

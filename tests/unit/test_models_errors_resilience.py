@@ -4,7 +4,11 @@ import asyncio
 from dataclasses import FrozenInstanceError
 
 import pytest
+from aiolimiter import AsyncLimiter
+from purgatory import AsyncCircuitBreakerFactory
+from pydantic import ValidationError
 from refresh_engine import RefreshRequest, RefreshResult, RefreshStatus
+from tenacity import AsyncRetrying, stop_after_attempt
 
 from mcp_capability_router import (
     AuthenticationError,
@@ -23,15 +27,19 @@ from mcp_capability_router import (
     ProtocolError,
     RateLimitError,
     RefreshError,
+    ResiliencePolicy,
     Resource,
     ResourceReadError,
+    RetrieveRequest,
     RuntimeClosedError,
     ServerConnectionError,
     ServerError,
     ServerNotFoundError,
+    ServerRequest,
     ServerUnavailableError,
     Tool,
     ToolExecutionError,
+    capability_server_id,
     categorize_failure,
     is_retryable,
     make_capability_id,
@@ -39,8 +47,6 @@ from mcp_capability_router import (
 from mcp_capability_router._internal.naming import (
     qualified_tool_name,
     split_qualified_tool_name,
-    validate_limit,
-    validate_server_id,
 )
 
 
@@ -67,6 +73,20 @@ class TestModels:
         )
         assert make_capability_id("fs", "prompt", "plan") == "fs:prompt:plan"  # type: ignore[arg-type]
 
+    @pytest.mark.parametrize(
+        ("capability_id", "server_id"),
+        [
+            ("fs:tool:read", "fs"),
+            ("fs:resource:file:///a.txt", "fs"),
+            ("fs", "fs"),
+            ("", ""),
+        ],
+    )
+    def test_capability_server_id_is_the_first_part(
+        self, capability_id: str, server_id: str
+    ) -> None:
+        assert capability_server_id(capability_id) == server_id
+
     def test_subclasses_set_their_type(self) -> None:
         tool = Tool(capability_id="s:tool:t", server_id="s", name="t")
         resource = Resource(capability_id="s:resource:u", server_id="s", name="u", uri="u")
@@ -92,6 +112,27 @@ class TestModels:
         assert {tool, tool} == {tool}
         with pytest.raises(FrozenInstanceError):
             tool.name = "other"  # type: ignore[misc]
+
+    @pytest.mark.parametrize(
+        ("annotations", "hints"),
+        [
+            (None, (False, True, False, True)),
+            ({}, (False, True, False, True)),
+            ("not a mapping", (False, True, False, True)),
+            ({"read_only_hint": True}, (True, False, True, True)),
+            (
+                {"destructive_hint": False, "idempotent_hint": True, "open_world_hint": False},
+                (False, False, True, False),
+            ),
+            ({"read_only_hint": "yes", "destructive_hint": 0}, (False, True, False, True)),
+        ],
+    )
+    def test_tool_hints_apply_the_mcp_defaults(
+        self, annotations: object, hints: tuple[bool, bool, bool, bool]
+    ) -> None:
+        metadata = {} if annotations is None else {"annotations": annotations}
+        tool = Tool(capability_id="s:tool:t", server_id="s", name="t", metadata=metadata)
+        assert (tool.read_only, tool.destructive, tool.idempotent, tool.open_world) == hints
 
     def test_prompt_arguments_describe_requirements(self) -> None:
         argument = PromptArgument(name="topic", description="What", required=True)
@@ -202,26 +243,85 @@ class TestFailureClassification:
         assert is_retryable(error) is True
 
 
+class TestResiliencePolicy:
+    def test_defaults_protect_nothing_beyond_circuits(self) -> None:
+        policy = ResiliencePolicy()
+        assert policy.operation_timeout is None
+        assert policy.retry is None
+        assert policy.retry_unsafe_tools is False
+        assert policy.rate_limiter is None
+        assert policy.circuit_breaker is None
+        assert policy.max_concurrency is None
+
+    def test_accepts_the_libraries_objects(self) -> None:
+        limiter = AsyncLimiter(10, 1)
+        breakers = AsyncCircuitBreakerFactory()
+        retry = AsyncRetrying(stop=stop_after_attempt(2))
+        policy = ResiliencePolicy(
+            operation_timeout=1.5,
+            retry=retry,
+            retry_unsafe_tools=True,
+            rate_limiter=limiter,
+            circuit_breaker=breakers,
+            max_concurrency=2,
+        )
+        assert (policy.retry, policy.rate_limiter, policy.circuit_breaker) == (
+            retry,
+            limiter,
+            breakers,
+        )
+
+    @pytest.mark.parametrize(
+        "options",
+        [
+            {"operation_timeout": 0},
+            {"operation_timeout": -1.0},
+            {"operation_timeout": float("inf")},
+            {"operation_timeout": float("nan")},
+            {"operation_timeout": "5"},
+            {"retry": "three times"},
+            {"retry_unsafe_tools": 1},
+            {"rate_limiter": 10},
+            {"circuit_breaker": object()},
+            {"max_concurrency": 0},
+            {"max_concurrency": True},
+            {"max_concurrency": 2.5},
+            {"unknown": 1},
+        ],
+    )
+    def test_rejects_invalid_values(self, options: dict[str, object]) -> None:
+        with pytest.raises(ValidationError):
+            ResiliencePolicy(**options)  # type: ignore[arg-type]
+
+    def test_is_frozen_and_derivable(self) -> None:
+        policy = ResiliencePolicy(operation_timeout=10.0)
+        with pytest.raises(ValidationError):
+            policy.operation_timeout = 5.0  # type: ignore[misc]
+        derived = policy.model_copy(update={"max_concurrency": 3})
+        assert (derived.operation_timeout, derived.max_concurrency) == (10.0, 3)
+        assert policy.max_concurrency is None
+
+
 class TestNaming:
     @pytest.mark.parametrize("server_id", ["a", "fs", "Git-2", "x_y", "9" * 64])
     def test_valid_server_ids(self, server_id: str) -> None:
-        assert validate_server_id(server_id) == server_id
+        assert ServerRequest(server_id=server_id).server_id == server_id
 
     @pytest.mark.parametrize(
         "server_id", ["", "_x", "-x", "a:b", "a b", "a.b", "é", "9" * 65, 42, None]
     )
     def test_invalid_server_ids(self, server_id: object) -> None:
-        with pytest.raises(ConfigurationError, match="invalid server ID"):
-            validate_server_id(server_id)
+        with pytest.raises(ValidationError, match="server_id"):
+            ServerRequest(server_id=server_id)  # type: ignore[arg-type]
 
     @pytest.mark.parametrize("limit", [1, 5, 10_000])
     def test_valid_limits(self, limit: int) -> None:
-        assert validate_limit(limit) == limit
+        assert RetrieveRequest(query="q", limit=limit).limit == limit
 
     @pytest.mark.parametrize("limit", [0, -1, True, 2.5, "3", None])
     def test_invalid_limits(self, limit: object) -> None:
-        with pytest.raises(ConfigurationError, match="limit"):
-            validate_limit(limit)
+        with pytest.raises(ValidationError, match="limit"):
+            RetrieveRequest(query="q", limit=limit)  # type: ignore[arg-type]
 
     def test_qualified_names_round_trip_and_report_ambiguity(self) -> None:
         assert qualified_tool_name("fs", "read_file") == "fs_read_file"

@@ -23,13 +23,18 @@ import json
 
 from openai import AsyncOpenAI
 
-from mcp_capability_router import MCPCapabilityRouterError, MCPRuntime
+from mcp_capability_router import (
+    MCPCapabilityRouterError,
+    MCPRuntime,
+    ResolveToolRequest,
+    RouteToolsRequest,
+)
 
 openai = AsyncOpenAI()
 
 
 async def answer(runtime: MCPRuntime, question: str) -> str | None:
-    tools = await runtime.route_tools(question, limit=5)
+    tools = await runtime.route_tools(RouteToolsRequest(query=question, limit=5))
     messages = [{"role": "user", "content": question}]
     response = await openai.chat.completions.create(
         model="gpt-5.4-mini",
@@ -50,9 +55,12 @@ async def answer(runtime: MCPRuntime, question: str) -> str | None:
     messages.append(message.model_dump(exclude_none=True))
     for call in message.tool_calls or []:
         try:
-            tool = await runtime.resolve_tool(call.function.name)
-            result = await tool(json.loads(call.function.arguments))
-            content = json.dumps(result.structured_content)
+            tool = await runtime.resolve_tool(ResolveToolRequest(name=call.function.name))
+            if tool is None:
+                content = f"Unknown tool: {call.function.name}"
+            else:
+                result = await tool(json.loads(call.function.arguments))
+                content = json.dumps(result.structured_content)
         except MCPCapabilityRouterError as error:
             content = f"{type(error).__name__}: {error}"
         messages.append({"role": "tool", "tool_call_id": call.id, "content": content})
@@ -62,8 +70,9 @@ async def answer(runtime: MCPRuntime, question: str) -> str | None:
 - Routed tools are named `<server_id>_<tool>`, such as `billing_list_invoices`, so
   that tools of different servers never collide. With `server_id="billing"`, they
   keep the plain MCP tool names.
-- `resolve_tool` maps a name that a model called back to its tool, including tools
-  routed on an earlier turn. A name that matches tools of several servers raises
+- `resolve_tool(ResolveToolRequest(name=...))` maps a name that a model called back
+  to its tool, including tools routed on an earlier turn, and returns `None` for an
+  unknown name. A name that matches tools of several servers raises
   `InvalidRequestError`, which the model can act on.
 - `where` filters candidates, for example `where=lambda tool: not tool.destructive`.
   It is not an authorization check: protect execution with an
@@ -72,7 +81,7 @@ async def answer(runtime: MCPRuntime, question: str) -> str | None:
   choice without flooding its context. Combine it with
   `RefreshPolicy(on_query_miss=True)` so that requests for tools added since the last
   refresh still succeed.
-- `await runtime.tool(capability_id)` returns one fixed `RoutedTool`.
+- `await runtime.tool(ToolRequest(capability_id=...))` returns one fixed `RoutedTool`.
 
 Agno, CrewAI, the OpenAI Agents SDK, and other frameworks take the same three
 fields; convert `RoutedTool`s to their tool type in a few lines, or connect them to
@@ -95,18 +104,27 @@ the tools the agent was created with. Tool calls run through the runtime.
 ```python
 from langchain.agents import create_agent
 
-from mcp_capability_router import MCPRuntime, RefreshPolicy
-from mcp_capability_router.integrations.langchain import CapabilityRoutingMiddleware
+from mcp_capability_router import MCPRuntime, RefreshPolicy, RegisterServerRequest
+from mcp_capability_router.integrations.langchain import (
+    CapabilityRoutingConfig,
+    CapabilityRoutingMiddleware,
+)
 
 async with MCPRuntime() as runtime:
     policy = RefreshPolicy(on_register=True, on_query_miss=True)
-    await runtime.register_mcp("crm", "https://crm.example.com/mcp", refresh=policy)
-    await runtime.register_mcp("billing", "https://billing.example.com/mcp", refresh=policy)
+    await runtime.register(
+        RegisterServerRequest(server_id="crm", target="https://crm.example.com/mcp", refresh=policy)
+    )
+    await runtime.register(
+        RegisterServerRequest(
+            server_id="billing", target="https://billing.example.com/mcp", refresh=policy
+        )
+    )
 
     agent = create_agent(
         "openai:gpt-5.4-mini",
         tools=[],
-        middleware=[CapabilityRoutingMiddleware(runtime, limit=5)],
+        middleware=[CapabilityRoutingMiddleware(CapabilityRoutingConfig(runtime=runtime, limit=5))],
         system_prompt="You are a support assistant. Use the tools to answer.",
     )
     result = await agent.ainvoke(
@@ -114,7 +132,9 @@ async with MCPRuntime() as runtime:
     )
 ```
 
-The middleware is asynchronous: invoke the agent with `ainvoke` or `astream`. A
+The middleware is asynchronous: invoke the agent with `ainvoke` or `astream`.
+`CapabilityRoutingConfig` also takes `server_id`, `where`, and `include_unhealthy`,
+as `RouteToolsRequest` does. A
 routed tool that fails or times out returns an error tool message, such as
 `ToolExecutionError: unknown customer`, instead of aborting the run, so the model can
 correct its arguments or choose another tool.
@@ -129,13 +149,16 @@ from langchain.agents import create_agent
 from langchain.agents.middleware import HumanInTheLoopMiddleware
 from langgraph.checkpoint.memory import InMemorySaver
 
-from mcp_capability_router.integrations.langchain import CapabilityRoutingMiddleware
+from mcp_capability_router.integrations.langchain import (
+    CapabilityRoutingConfig,
+    CapabilityRoutingMiddleware,
+)
 
 agent = create_agent(
     "openai:gpt-5.4-mini",
     tools=[],
     middleware=[
-        CapabilityRoutingMiddleware(runtime, server_id="billing"),
+        CapabilityRoutingMiddleware(CapabilityRoutingConfig(runtime=runtime, server_id="billing")),
         HumanInTheLoopMiddleware(interrupt_on={"issue_refund": True}),
     ],
     checkpointer=InMemorySaver(),
@@ -162,11 +185,14 @@ file tools:
 ```python
 from deepagents import create_deep_agent
 
-from mcp_capability_router.integrations.langchain import CapabilityRoutingMiddleware
+from mcp_capability_router.integrations.langchain import (
+    CapabilityRoutingConfig,
+    CapabilityRoutingMiddleware,
+)
 
 agent = create_deep_agent(
     model="openai:gpt-5.4-mini",
-    middleware=[CapabilityRoutingMiddleware(runtime, limit=5)],
+    middleware=[CapabilityRoutingMiddleware(CapabilityRoutingConfig(runtime=runtime, limit=5))],
     system_prompt="The crm_* and billing_* tools reach the company systems.",
 )
 ```
@@ -181,18 +207,25 @@ middleware with `server_id`. With
 from langchain.agents import create_agent
 from langgraph_swarm import create_handoff_tool, create_swarm
 
-from mcp_capability_router.integrations.langchain import CapabilityRoutingMiddleware
+from mcp_capability_router.integrations.langchain import (
+    CapabilityRoutingConfig,
+    CapabilityRoutingMiddleware,
+)
 
 support = create_agent(
     "openai:gpt-5.4-mini",
     tools=[create_handoff_tool(agent_name="billing")],
-    middleware=[CapabilityRoutingMiddleware(runtime, server_id="crm")],
+    middleware=[
+        CapabilityRoutingMiddleware(CapabilityRoutingConfig(runtime=runtime, server_id="crm"))
+    ],
     name="support",
 )
 billing = create_agent(
     "openai:gpt-5.4-mini",
     tools=[create_handoff_tool(agent_name="support")],
-    middleware=[CapabilityRoutingMiddleware(runtime, server_id="billing")],
+    middleware=[
+        CapabilityRoutingMiddleware(CapabilityRoutingConfig(runtime=runtime, server_id="billing"))
+    ],
     name="billing",
 )
 swarm = create_swarm([support, billing], default_active_agent="support").compile()
@@ -206,9 +239,11 @@ when the set of tools is fixed, such as for a LangGraph `ToolNode`:
 ```python
 from langgraph.prebuilt import ToolNode
 
+from mcp_capability_router import RouteToolsRequest
 from mcp_capability_router.integrations.langchain import to_langchain_tool
 
-tools = [to_langchain_tool(tool) for tool in await runtime.route_tools("invoices")]
+routed = await runtime.route_tools(RouteToolsRequest(query="invoices"))
+tools = [to_langchain_tool(tool) for tool in routed]
 tool_node = ToolNode(tools)
 model_with_tools = model.bind_tools(tools)
 ```
@@ -219,7 +254,8 @@ one connected to the [gateway](gateway.md), into LangChain tools.
 ### Embeddings and vector stores
 
 `LangChainEmbedder` lets [`LoomRetriever`](retrieval.md) rank with any LangChain
-embedding model. `VectorStoreRetriever` ranks with any LangChain `VectorStore`
+embedding model. `VectorStoreRetriever(VectorStoreRetrieverConfig(...))` ranks with
+any LangChain `VectorStore`
 instead, with an optional document compressor as a reranker. See
 [Retrieval](retrieval.md#langchain-vector-stores).
 
@@ -231,16 +267,20 @@ is then explicit and auditable:
 ```python
 from langgraph.graph import END, START, StateGraph
 
-from mcp_capability_router import CapabilityType
+from mcp_capability_router import CapabilityType, ExecuteRequest, RetrieveRequest
 
 
 async def route(state: Request) -> dict[str, str]:
-    [match] = await runtime.query(state.request, type=CapabilityType.TOOL, limit=1)
+    [match] = await runtime.retrieve(
+        RetrieveRequest(query=state.request, type=CapabilityType.TOOL, limit=1)
+    )
     return {"capability_id": match.capability_id}
 
 
 async def act(state: Request) -> dict[str, object]:
-    result = await runtime.execute(state.capability_id, state.arguments)
+    result = await runtime.execute(
+        ExecuteRequest(capability_id=state.capability_id, arguments=state.arguments)
+    )
     return {"result": result.data}
 
 
