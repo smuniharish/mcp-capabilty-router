@@ -179,9 +179,16 @@ Other controls:
 ## Keep cached results apart
 
 `ToolResultCache` shares results only between calls in the same partition. By
-default the partition is the caller of an authenticated gateway: the client ID,
-subject, and scopes of its access token, as `caller_partition` returns them. When
-one runtime serves several users in another way, partition by their identity, so a
+default the partition is the authorization context of the caller of an
+authenticated gateway, as `caller_partition` returns it: a SHA-256 fingerprint of
+the access token's client ID, original client ID, subject, scopes, resource, and
+every claim, such as a tenant or a role, except the per-token `exp`, `iat`, `nbf`,
+and `jti`. Two callers whose tokens differ in any of these never share cached
+results, even with the same client, subject, and scopes. The fingerprint never
+contains the token or its claim values. Unauthenticated calls share the
+`"anonymous"` partition, which no authenticated caller's partition equals.
+
+When one runtime serves several users in another way, partition by their identity, so a
 result fetched with one user's permissions never reaches another:
 
 ```python

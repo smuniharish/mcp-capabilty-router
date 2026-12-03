@@ -22,7 +22,18 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
+from pydantic import InstanceOf
+
 from ._internal.concurrency import gather_or_cancel
+from ._internal.model import (
+    FieldValidator,
+    NonEmptyText,
+    PositiveInt,
+    ServerId,
+    Text,
+    mapping_of_text,
+    sequence_of,
+)
 
 if TYPE_CHECKING:
     from mcp import types
@@ -67,6 +78,14 @@ class OperationContext:
     capability: Capability | None = None
     arguments: Mapping[str, Any] | None = field(default=None, repr=False)
 
+    def __post_init__(self) -> None:
+        """Validate the fields.
+
+        Raises:
+            pydantic.ValidationError: If a value is invalid.
+        """
+        _OPERATION_CONTEXT(self)
+
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class AdapterToolRequest:
@@ -74,6 +93,14 @@ class AdapterToolRequest:
 
     name: str
     arguments: Mapping[str, Any] = field(repr=False)
+
+    def __post_init__(self) -> None:
+        """Validate the fields.
+
+        Raises:
+            pydantic.ValidationError: If a value is invalid.
+        """
+        _ADAPTER_TOOL_REQUEST(self)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -83,6 +110,14 @@ class AdapterPromptRequest:
     name: str
     arguments: Mapping[str, str] = field(repr=False)
 
+    def __post_init__(self) -> None:
+        """Validate the fields.
+
+        Raises:
+            pydantic.ValidationError: If a value is invalid.
+        """
+        _ADAPTER_PROMPT_REQUEST(self)
+
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class RegistryListRequest:
@@ -90,6 +125,14 @@ class RegistryListRequest:
 
     server_id: str | None = None
     type: CapabilityType | None = None
+
+    def __post_init__(self) -> None:
+        """Validate the fields; a type given as a string becomes a `CapabilityType`.
+
+        Raises:
+            pydantic.ValidationError: If a value is invalid.
+        """
+        _REGISTRY_LIST_REQUEST(self)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -99,6 +142,14 @@ class CandidateRetrievalRequest:
     query: str = field(repr=False)
     candidates: Sequence[Capability] = field(repr=False)
     limit: int
+
+    def __post_init__(self) -> None:
+        """Validate the fields; `limit` must be a positive integer.
+
+        Raises:
+            pydantic.ValidationError: If a value is invalid.
+        """
+        _CANDIDATE_RETRIEVAL_REQUEST(self)
 
 
 class MCPAdapter(ABC):
@@ -253,6 +304,14 @@ class InterceptorRequest:
     context: OperationContext
     call_next: CallNext = field(repr=False)
 
+    def __post_init__(self) -> None:
+        """Validate the fields.
+
+        Raises:
+            pydantic.ValidationError: If a value is invalid.
+        """
+        _INTERCEPTOR_REQUEST(self)
+
 
 class Interceptor(ABC):
     """Wraps every operation that the runtime performs on a server.
@@ -284,3 +343,46 @@ type InterceptorFunction = Callable[[InterceptorRequest], Awaitable[Any]]
 
 type InterceptorLike = Interceptor | InterceptorFunction
 """An `Interceptor` instance or an async function with the same signature."""
+
+
+def _operation_context_fields() -> dict[str, Any]:
+    from .models import Capability
+
+    return {
+        "server_id": ServerId,
+        "operation": Operation,
+        "capability": InstanceOf[Capability] | None,
+        "arguments": InstanceOf[Mapping] | None,
+    }
+
+
+def _registry_list_fields() -> dict[str, Any]:
+    from .models import CapabilityType
+
+    return {"server_id": ServerId | None, "type": CapabilityType | None}
+
+
+def _candidate_retrieval_fields() -> dict[str, Any]:
+    from .models import Capability
+
+    return {"query": Text, "candidates": sequence_of(Capability), "limit": PositiveInt}
+
+
+def _interceptor_fields() -> dict[str, Any]:
+    return {"context": InstanceOf[OperationContext], "call_next": Callable[[], Any]}
+
+
+def _adapter_tool_fields() -> dict[str, Any]:
+    return {"name": NonEmptyText, "arguments": InstanceOf[Mapping]}
+
+
+_OPERATION_CONTEXT = FieldValidator("OperationContext", _operation_context_fields)
+_ADAPTER_TOOL_REQUEST = FieldValidator("AdapterToolRequest", _adapter_tool_fields)
+_ADAPTER_PROMPT_REQUEST = FieldValidator(
+    "AdapterPromptRequest", lambda: {"name": NonEmptyText, "arguments": mapping_of_text()}
+)
+_REGISTRY_LIST_REQUEST = FieldValidator("RegistryListRequest", _registry_list_fields)
+_CANDIDATE_RETRIEVAL_REQUEST = FieldValidator(
+    "CandidateRetrievalRequest", _candidate_retrieval_fields
+)
+_INTERCEPTOR_REQUEST = FieldValidator("InterceptorRequest", _interceptor_fields)

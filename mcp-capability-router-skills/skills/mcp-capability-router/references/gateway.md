@@ -33,8 +33,10 @@ await gateway.run_async(transport="http", host="127.0.0.1", port=8000)  # served
   transform and `code_mode_options` to code mode.
 - Serve over HTTP only behind authentication; the gateway can call every
   registered tool. Prefer one gateway per trust boundary. `ToolResultCache`
-  partitions by the caller's access token, so authenticated callers never share
-  cached results.
+  partitions by a fingerprint of the caller's whole authorization context
+  (client, subject, scopes, resource, and claims such as tenant or role), so
+  callers with different authorizations never share cached results;
+  unauthenticated calls share the `"anonymous"` partition.
 - `repr(GatewayConfig)` leaves out `server_options` and `code_mode_options`.
 - Code mode raises `ConfigurationError` without the `codemode` extra. Its default
   sandbox (Monty) is an in-process interpreter, not an OS or container boundary:

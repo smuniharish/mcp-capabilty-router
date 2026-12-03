@@ -157,17 +157,63 @@ class TestToolResultCache:
 
         token: AccessToken | None = None
         monkeypatch.setattr(dependencies, "get_access_token", lambda: token)
-        assert interceptors.caller_partition(call()) == ""
-        token = AccessToken(token="secret", client_id="app", scopes=["b", "a"], subject="alice")
-        assert interceptors.caller_partition(call()) == "app\0alice\0a\0b"
-        assert "secret" not in interceptors.caller_partition(call())
+        assert interceptors.caller_partition(call()) == "anonymous"
+        token = AccessToken(token="secret", client_id="app", scopes=[])
+        authenticated = interceptors.caller_partition(call())
+        assert authenticated.startswith("token:")
+        assert authenticated != "anonymous"
         cache = ToolResultCache()
         counter = Counter()
         await cache(InterceptorRequest(context=call(q="a"), call_next=counter))
-        token = AccessToken(token="secret", client_id="app", scopes=[])
+        token = None
         await cache(InterceptorRequest(context=call(q="a"), call_next=counter))
         await cache(InterceptorRequest(context=call(q="a"), call_next=counter))
         assert counter.calls == 2
+
+    def test_partition_fingerprints_the_whole_authorization_context(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import fastmcp.server.dependencies as dependencies
+        from fastmcp.server.auth import AccessToken
+
+        base: dict[str, Any] = {
+            "token": "bearer-secret",
+            "client_id": "app",
+            "scopes": ["b", "a"],
+            "subject": "alice",
+            "claims": {"tenant": "acme", "role": "reader", "exp": 1, "iat": 1, "jti": "x"},
+        }
+        current: list[AccessToken] = []
+        monkeypatch.setattr(dependencies, "get_access_token", lambda: current[-1])
+
+        def partition(**changes: Any) -> str:
+            current.append(AccessToken(**(base | changes)))
+            return interceptors.caller_partition(call())
+
+        same = partition()
+        assert same == partition(
+            token="another-secret",
+            scopes=["a", "b", "a"],
+            expires_at=99,
+            claims={"role": "reader", "tenant": "acme", "exp": 2, "iat": 2, "nbf": 2, "jti": "y"},
+        )
+        different = [
+            partition(claims={"tenant": "globex", "role": "reader"}),
+            partition(claims={"tenant": "acme", "role": "admin"}),
+            partition(claims={"tenant": "acme", "role": "reader", "department": "hr"}),
+            partition(subject="bob"),
+            partition(subject=None),
+            partition(client_id="other"),
+            partition(original_client_id="source:app"),
+            partition(scopes=["a"]),
+            partition(resource="https://api.example.com"),
+        ]
+        assert len({same, *different}) == len(different) + 1
+        assert "anonymous" not in different
+        for value in (same, *different):
+            assert "secret" not in value
+            assert "acme" not in value
+            assert "alice" not in value
 
     async def test_skips_uncacheable_operations(self) -> None:
         cache = ToolResultCache()

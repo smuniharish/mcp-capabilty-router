@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 
 from ..contracts import AdapterFactory, MCPAdapter
 from ..errors import ConfigurationError, ServerNotFoundError
+from .concurrency import consume_outcome
 from .translation import redact_secrets
 
 if TYPE_CHECKING:
@@ -30,12 +31,6 @@ class _Connection:
     idle: asyncio.Event = field(default_factory=asyncio.Event)
     # The one close of the adapter, started at retirement; waiters never cancel it.
     closing: asyncio.Task[None] | None = None
-
-
-def _consume(task: asyncio.Task[None]) -> None:
-    # Every waiter receives the error; this marks it retrieved when none waits.
-    if not task.cancelled():
-        task.exception()
 
 
 class ServerHandle:
@@ -237,7 +232,7 @@ class ServerHandle:
             attempt = asyncio.get_running_loop().create_task(
                 self._connect(), name=f"mcp-capability-router:{self.server_id}:connect"
             )
-            attempt.add_done_callback(_consume)
+            attempt.add_done_callback(consume_outcome)
             attempt.add_done_callback(self._attempted)
             self._connecting = attempt
         return attempt

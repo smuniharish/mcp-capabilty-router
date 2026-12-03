@@ -14,7 +14,7 @@ stable PyPI release as its lower bound, and the lock selects that release. The C
 | Core | [aiolimiter](https://pypi.org/project/aiolimiter/) | 1.3.0 | 1.3.0 | 1.3.0 | Current |
 | Core | [anyio](https://pypi.org/project/anyio/) | 4.16.0 | 4.16.0 | 4.16.0 | Current |
 | Core, Codemode extra | [fastmcp](https://pypi.org/project/fastmcp/) | 4.2.6 | 4.2.6 | 4.2.6 | Current |
-| Core | [httpx2](https://pypi.org/project/httpx2/) | 2.17.0 | 2.17.0 | 2.17.0 | Current |
+| Core | [httpx2](https://pypi.org/project/httpx2/) | 2.17.1 | 2.17.1 | 2.17.1 | Current |
 | Core | [mcp](https://pypi.org/project/mcp/) | 2.3.0 | 2.3.0 | 2.3.0 | Current |
 | Core | [opentelemetry-api](https://pypi.org/project/opentelemetry-api/) | 1.45.3 | 1.45.3 | 1.45.3 | Current |
 | Core | [pydantic](https://pypi.org/project/pydantic/) | 2.14.4 | 2.14.4 | 2.14.4 | Current |
@@ -54,26 +54,23 @@ the CPU build of PyPI's `2.15.0` release. The security workflow removes the loca
 `+cpu` suffix when submitting that locked version to pip-audit, which looks up
 advisories against PyPI.
 
-### Known development dependency conflict
+### Deep Agents is not a managed integration
 
-`google-genai` 3.7.0, the latest release, requires `tenacity>=8.2.3,<9.2.0`, while
-the core dependencies `refresh-engine` 2.0.0 and this package (whose
-`resilience` module imports `tenacity`) require `tenacity>=9.2.1`. Deep Agents
-0.7.44 requires `langchain-google-genai>=4.4.3,<5`, and `langchain-google-genai`
-4.5.4 requires `google-genai>=3.3.0`. With current stable metadata, these
-requirements cannot be satisfied together. The project does not override
-dependency metadata: Deep Agents is excluded from the managed dependency groups
-and lockfile until the upstream requirements permit a valid resolution. Its
-example and integration instructions have been removed rather than keeping an
-uninstallable path in the repository. The other core, extra, and development
-groups resolve without this conflict.
+Deep Agents is not part of any extra, dependency group, example, or lockfile
+entry, and the project does not claim to support it. Deep Agents 0.7.44, the
+latest release, requires `langchain-google-genai>=4.4.3,<5`; `langchain-google-genai`
+4.5.4 requires `google-genai>=3.3.0`; and `google-genai` 3.7.0 requires
+`tenacity>=8.2.3,<9.2.0`, while `refresh-engine` 2.0.0 and this package's
+`resilience` module require `tenacity>=9.2.1`. With current
+stable metadata these requirements cannot be satisfied together, and the project
+does not override upstream dependency metadata. Every managed extra and group
+resolves in one lockfile.
 
 `pip-audit --strict --disable-pip --no-deps` found no known vulnerabilities in
 the exported runtime requirements or in the managed development requirements.
 The core environment and each extra (`langchain`, `codemode`, `otel`, `redis`,
-`all`) pass `uv pip check` when synchronized independently. The all-groups
-environment is also checked after removing the conflicting, unmanaged
-Deep-Agents dependency.
+`all`) pass `uv pip check` when installed independently, and so does the
+environment with every extra and dependency group.
 
 ### Compatibility review
 

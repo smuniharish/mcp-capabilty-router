@@ -5,6 +5,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from pydantic import InstanceOf
+
+from ._internal.model import FieldValidator, NonEmptyText
 from .inputs import ExecuteRequest
 
 if TYPE_CHECKING:
@@ -21,6 +24,28 @@ class RoutedToolConfig:
     name: str
     capability: Tool
     runtime: MCPRuntime = field(repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        """Validate the fields.
+
+        Raises:
+            pydantic.ValidationError: If a value is invalid.
+        """
+        _ROUTED_TOOL_CONFIG(self)
+
+
+def _routed_tool_fields() -> dict[str, Any]:
+    from .models import Tool
+    from .runtime import MCPRuntime
+
+    return {
+        "name": NonEmptyText,
+        "capability": InstanceOf[Tool],
+        "runtime": InstanceOf[MCPRuntime],
+    }
+
+
+_ROUTED_TOOL_CONFIG = FieldValidator("RoutedToolConfig", _routed_tool_fields)
 
 
 @dataclass(frozen=True, slots=True, init=False)

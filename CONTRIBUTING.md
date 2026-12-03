@@ -19,9 +19,10 @@ The default `dev` group includes tests, lint, and types. Use `--all-extras --all
 for the LangChain integration, code mode, documentation, examples, telemetry, Redis,
 auditing, and packaging checks.
 
-The examples group currently has an upstream dependency conflict that the
-development lock overrides. See the [dependency audit](DEPENDENCY_AUDIT.md#known-development-dependency-conflict)
-before using that combination outside this development environment.
+Every extra and dependency group resolves in one lockfile without overriding
+upstream metadata. Deep Agents is not a managed integration; the
+[dependency audit](DEPENDENCY_AUDIT.md#deep-agents-is-not-a-managed-integration)
+explains the upstream conflict that excludes it.
 
 ## Project layout
 

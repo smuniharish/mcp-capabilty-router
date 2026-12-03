@@ -14,13 +14,16 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from fastmcp.client.client import CallToolResult
-from pydantic import TypeAdapter
 
-from ._internal.model import FrozenModel, PositiveInt, PositiveSeconds
+from ._internal.model import (
+    FieldValidator,
+    FrozenModel,
+    NonEmptyText,
+    PositiveInt,
+    PositiveSeconds,
+)
 from .contracts import Interceptor, InterceptorRequest, Operation, OperationContext
 from .models import Tool
-
-_MAX_ENTRIES: TypeAdapter[int] = TypeAdapter(PositiveInt)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -31,12 +34,36 @@ class CacheSetRequest:
     value: Any = field(repr=False)
     ttl: float
 
+    def __post_init__(self) -> None:
+        """Validate the fields; `ttl` must be a finite, positive number.
+
+        Raises:
+            pydantic.ValidationError: If a value is invalid.
+        """
+        _CACHE_SET_REQUEST(self)
+
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class InMemoryResultCacheStoreConfig:
     """Configuration of an in-memory result cache store."""
 
     max_entries: int = 1024
+
+    def __post_init__(self) -> None:
+        """Validate the fields; `max_entries` must be a positive integer.
+
+        Raises:
+            pydantic.ValidationError: If a value is invalid.
+        """
+        _STORE_CONFIG(self)
+
+
+_CACHE_SET_REQUEST = FieldValidator(
+    "CacheSetRequest", lambda: {"key": NonEmptyText, "ttl": PositiveSeconds}
+)
+_STORE_CONFIG = FieldValidator(
+    "InMemoryResultCacheStoreConfig", lambda: {"max_entries": PositiveInt}
+)
 
 
 class ResultCacheStore(ABC):
@@ -67,13 +94,9 @@ class InMemoryResultCacheStore(ResultCacheStore):
     """Keeps cached results in memory, evicting the least recently used first."""
 
     def __init__(self, config: InMemoryResultCacheStoreConfig | None = None) -> None:
-        """Create a store of at most `max_entries` results.
-
-        Raises:
-            pydantic.ValidationError: If `max_entries` is not a positive integer.
-        """
+        """Create a store of at most `max_entries` results."""
         config = config if config is not None else InMemoryResultCacheStoreConfig()
-        self._max_entries = _MAX_ENTRIES.validate_python(config.max_entries)
+        self._max_entries = config.max_entries
         self._entries: OrderedDict[str, tuple[float, Any]] = OrderedDict()
 
     def __len__(self) -> int:
@@ -113,20 +136,46 @@ def _read_only(tool: Tool) -> bool:
     return tool.read_only
 
 
-def caller_partition(context: OperationContext) -> str:  # noqa: ARG001
-    """Return the identity of the MCP client whose request is being served.
+# Claims that change with every token issued to the same caller, not with what
+# the caller may access.
+_VOLATILE_CLAIMS = frozenset({"exp", "iat", "nbf", "jti"})
 
-    The default partition of `ToolResultCache`: inside a request to an
-    authenticated FastMCP server, such as the gateway, it is the client ID,
-    subject, and scopes of the caller's access token; elsewhere it is empty, so
-    every call shares one partition.
+
+def caller_partition(context: OperationContext) -> str:  # noqa: ARG001
+    """Return a fingerprint of the authorization context of the request being served.
+
+    The default partition of `ToolResultCache`. Inside a request to an
+    authenticated FastMCP server, such as the gateway, it is a SHA-256 digest of
+    the caller's access token without its secret: the client ID, the client ID
+    before FastMCP's `MultiAuth` qualified it, the subject, the scopes, the
+    resource indicator, and every claim, such as a tenant or a role, except the
+    claims that change with each issued token (`exp`, `iat`, `nbf`, and `jti`).
+    Callers whose tokens differ in any of these never share a partition, and the
+    token itself and its claim values never appear in it.
+
+    Outside an authenticated request it is `"anonymous"`, so unauthenticated calls
+    share one partition, which no authenticated caller's partition equals.
     """
     from fastmcp.server.dependencies import get_access_token
 
     token = get_access_token()
     if token is None:
-        return ""
-    return "\0".join((token.client_id, token.subject or "", *sorted(token.scopes)))
+        return "anonymous"
+    claims = {
+        name: value for name, value in (token.claims or {}).items() if name not in _VOLATILE_CLAIMS
+    }
+    authorization = {
+        "client_id": token.client_id,
+        "original_client_id": token.original_client_id,
+        "subject": token.subject,
+        "scopes": sorted(set(token.scopes)),
+        "resource": token.resource,
+        "claims": claims,
+    }
+    canonical = json.dumps(
+        authorization, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=repr
+    )
+    return "token:" + hashlib.sha256(canonical.encode()).hexdigest()
 
 
 class ToolResultCacheConfig(FrozenModel):

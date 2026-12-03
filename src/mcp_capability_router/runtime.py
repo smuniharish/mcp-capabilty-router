@@ -789,6 +789,9 @@ class MCPRuntime:
                 candidates = [c for c in candidates if c.server_id not in unhealthy]
         if not candidates:
             return []
+        # The registry and the health checks may have yielded to `close`; a query
+        # that starts on the retriever after it closed would start a new engine.
+        self._ensure_open()
         return await self.retriever.retrieve(
             CandidateRetrievalRequest(
                 query=request.query, candidates=candidates, limit=request.limit
@@ -807,7 +810,8 @@ class MCPRuntime:
         """Stop refreshing, then close every server, the registry, and the retriever.
 
         New operations are refused at once. Operations already running finish on
-        their adapters, which close afterwards. Running refreshes and
+        their adapters, which close afterwards, and retrievals already running
+        finish before the retriever closes. Running refreshes and
         registrations in progress are awaited; the registrations are undone.
         Capabilities stay in external registries. Bound the wait with
         `async with asyncio.timeout(10): await runtime.close()`: when the

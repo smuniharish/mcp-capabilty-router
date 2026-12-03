@@ -58,7 +58,8 @@ runtime = MCPRuntime(RuntimeConfig(retriever=retriever))
   `embed_query`. With the `langchain` extra, `LangChainEmbedder(embeddings)`
   wraps any LangChain embedding model.
 - The retriever never closes components it is given; close them after the
-  runtime.
+  runtime. Closing waits for running queries and closes the engine once; a later
+  query starts a new engine.
 - Give each catalog its own `scope` collection.
 - The engine starts on the first query, in a second or two; reuse one runtime
   per process.

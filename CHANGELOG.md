@@ -15,7 +15,10 @@ All notable changes are recorded here using
 - Resource templates are discovered, retrieved, and read with
   `MCPRuntime.read_resource_template`, and offered through the gateway.
 - `caller_partition` and `ToolResultCacheConfig(partition=...)` keep cached results
-  apart between callers, such as the authenticated clients of a gateway.
+  apart between callers, such as the authenticated clients of a gateway. The
+  default partition is a SHA-256 fingerprint of the caller's whole authorization
+  context, including custom claims such as a tenant or a role, and unauthenticated
+  calls use the separate `"anonymous"` partition.
 - Examples of the official Git, Fetch, and Everything servers, of dynamic discovery,
   of a complete LangGraph workflow with registration from a tool result, and of a
   complete deployment, with a table of the features each example shows.
@@ -35,7 +38,11 @@ All notable changes are recorded here using
 - Server- and type-filtered retrieval avoids scanning unrelated registry entries,
   and the capabilities of removed servers leave the index.
 - Adapter calls, candidate retrieval, registry filtering, interceptors, and cache
-  writes receive their parameters through request objects.
+  writes receive their parameters through request objects. The request objects and
+  `InMemoryResultCacheStoreConfig` and `RoutedToolConfig` validate their fields
+  when created: counts must be positive integers, and time-to-live values finite,
+  positive numbers, so `True`, `"5"`, `0`, NaN, and infinity raise
+  `pydantic.ValidationError` without reaching a store or retriever.
 - Server connections are leased, so a refresh or reconnection never closes a
   connection that a call is still using.
 - The `openai` and `pyrefly` pins are raised to 3.63.0 and 1.5.2.
@@ -50,6 +57,13 @@ All notable changes are recorded here using
 
 ### Fixed
 
+- `LoomRetriever.close` waits for running queries before closing the engine, closes
+  it exactly once however many callers close concurrently, and reports a failed
+  close to the next `close` when its caller was cancelled. A query or refresh that
+  races `close` never uses a closed engine, and the runtime refuses retrievals that
+  `close` overtook instead of starting a new engine.
+- A failed or cancelled index update no longer leaves its documents in the
+  retriever's tokenizer.
 - Registering, unregistering, and refreshing the same server concurrently leaves
   the runtime consistent.
 - A failed reconnection closes the connection it replaced once no call uses it, and

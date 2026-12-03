@@ -492,6 +492,46 @@ class TestClients:
                 async with served.client(auth="mallory-token") as mallory:
                     await mallory.list_tools()
 
+    async def test_callers_with_different_claims_never_share_cached_results(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        counter = FastMCP("counter")
+        calls = 0
+
+        @counter.tool(annotations={"readOnlyHint": True})
+        def lookup(key: str) -> str:
+            """Look up a key."""
+            nonlocal calls
+            calls += 1
+            return f"{key}#{calls}"
+
+        identity = {"client_id": "app", "sub": "alice", "scopes": ["read"]}
+        tokens = {
+            "acme-reader-token": identity | {"tenant": "acme", "role": "reader"},
+            "globex-reader-token": identity | {"tenant": "globex", "role": "reader"},
+            "acme-admin-token": identity | {"tenant": "acme", "role": "admin"},
+            "acme-reader-again-token": identity | {"tenant": "acme", "role": "reader"},
+        }
+        runtime = MCPRuntime(RuntimeConfig(interceptors=[ToolResultCache()]))
+        await runtime.register(
+            RegisterServerRequest(
+                server_id="counter", target=counter, refresh=RefreshPolicy(on_register=True)
+            )
+        )
+        gateway = runtime.as_mcp_server(
+            GatewayConfig(mode="catalog", server_options={"auth": StaticTokenVerifier(tokens)})
+        )
+        caplog.set_level("DEBUG")
+        async with runtime, asgi_server(gateway) as served:
+            results = []
+            for token in tokens:
+                async with served.client(auth=token) as client:
+                    results.append((await client.call_tool("counter_lookup", {"key": "k"})).data)
+        # Equal authorization contexts share a result, different claims never do.
+        assert results == ["k#1", "k#2", "k#3", "k#1"]
+        assert calls == 3
+        assert not any(token in caplog.text for token in tokens)
+
     async def test_closing_the_runtime_finishes_active_calls_and_refuses_new_ones(
         self,
     ) -> None:

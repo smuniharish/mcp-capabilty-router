@@ -82,7 +82,7 @@ and optional: install only the ones for the parts of the stack you work on.
 | [RetrievalLoom](https://github.com/smuniharish/retrievalloom) | Retrieval behind `LoomRetriever` | `retrievalloom`, `retrievalloom-extend` | `npx skills add smuniharish/retrievalloom` |
 | [refresh-engine](https://github.com/smuniharish/refresh-engine) | Change detection during refreshes | `refresh-engine`, `refresh-engine-extend` | `npx skills add https://github.com/smuniharish/refresh-engine/tree/master/refresh-engine-skills/skills/refresh-engine` |
 | [FastMCP](https://gofastmcp.com/getting-started/ai-assisted-development) | MCP transports and servers | `fastmcp-server`, `fastmcp-client-cli` | `npx skills add PrefectHQ/fastmcp --skill fastmcp-server` |
-| [LangChain](https://github.com/langchain-ai/langchain-skills) | The `langchain` extra, LangGraph, and Deep Agents | `langchain-build-agent`, `langchain-agent-tracing`, `langchain-agent-monitoring`, `langchain-eval-engineering` | `npx skills add langchain-ai/langchain-skills --skill '*'` |
+| [LangChain](https://github.com/langchain-ai/langchain-skills) | The `langchain` extra and LangGraph | `langchain-build-agent`, `langchain-agent-tracing`, `langchain-agent-monitoring`, `langchain-eval-engineering` | `npx skills add langchain-ai/langchain-skills --skill '*'` |
 | [Pydantic](https://github.com/pydantic/pydantic) | Pydantic model design | `pydantic` | `npx skills add pydantic/pydantic --skill pydantic` |
 | [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk) | MCP SDK testing conventions | `test-quality` | `npx skills add modelcontextprotocol/python-sdk --skill test-quality` |
 
@@ -90,7 +90,7 @@ Pass `--skill` to choose individual skills, and `-g` to install them for your us
 The refresh-engine command installs its core skill; replace the final `refresh-engine`
 with `refresh-engine-extend` for the extension skill. To install FastMCP's CLI skill,
 replace `fastmcp-server` with `fastmcp-client-cli`. LangChain also distributes its
-skills as a plugin for Claude Code, Codex, and Deep Agents Code; see its README for the
+skills as a coding-agent plugin; see its README for the
 plugin commands. These skills are optional agent instructions, not Python dependencies.
 Each project documents the versions its skills target, so update them alongside the
 package.

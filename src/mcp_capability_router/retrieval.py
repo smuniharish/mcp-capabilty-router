@@ -44,6 +44,7 @@ from retrievalloom.contracts.component import ComponentInfo, make_info
 from retrievalloom.contracts.models import EmbeddingModelABC, TokenizerABC
 from retrievalloom.domain.reports import IngestOutcome
 
+from ._internal.concurrency import consume_outcome
 from ._internal.model import FrozenModel, PositiveInt, Text
 from .contracts import CandidateRetrievalRequest, CapabilityRetriever
 from .errors import ConfigurationError
@@ -461,7 +462,14 @@ class LoomRetriever(CapabilityRetriever):
         self._sources: dict[str, Capability] = {}
         self._seen: dict[str, int] = {}
         self._queries = 0
+        # Serializes engine startup, ingestion, deletion, and the start of `close`;
+        # engine queries run concurrently outside it, each holding a lease.
         self._lock = asyncio.Lock()
+        self._leases = 0
+        self._idle = asyncio.Event()
+        self._idle.set()
+        # The close of a detached engine, kept until a caller has seen its outcome.
+        self._closing: asyncio.Task[None] | None = None
 
     @property
     def config(self) -> LoomRetrieverConfig:
@@ -490,12 +498,27 @@ class LoomRetriever(CapabilityRetriever):
             ConfigurationError: If the engine rejects its configuration or
                 components.
         """
-        query, candidates, limit = request.query, request.candidates, request.limit
+        candidates = request.candidates
         if not candidates:
             return []
         by_id = {capability.capability_id: capability for capability in candidates}
         engine, indexed = await self._index(by_id)
-        query = query[: self._engine_config.retrieval.max_query_chars]
+        try:
+            return await self._rank(engine, request, by_id, indexed)
+        finally:
+            self._leases -= 1
+            if not self._leases:
+                self._idle.set()
+
+    async def _rank(
+        self,
+        engine: RetrievalEngine,
+        request: CandidateRetrievalRequest,
+        by_id: dict[str, Capability],
+        indexed: int,
+    ) -> list[Capability]:
+        limit = request.limit
+        query = request.query[: self._engine_config.retrieval.max_query_chars]
         if not query.strip() or (not self._embeds and not _query_tokens(query)):
             return heapq.nsmallest(limit, by_id.values(), key=lambda c: c.capability_id)
         top_k = min(
@@ -528,20 +551,73 @@ class LoomRetriever(CapabilityRetriever):
         return [by_id[key] for key, _ in ranked[:limit]]
 
     async def close(self) -> None:
-        """Close the engine; components given to the retriever stay open."""
-        engine, self._engine = self._engine, None
-        if engine is None:
+        """Close the engine; components given to the retriever stay open.
+
+        Queries already running finish on the engine before it closes, and
+        queries that arrive meanwhile wait for the close, then start a new engine.
+        The engine closes once, in a task of its own: concurrent calls wait for
+        the same close, and a call that is cancelled leaves it running. Its error
+        is raised by the calls that waited for it or, if every one was cancelled,
+        by the next call.
+
+        Raises:
+            Exception: The error of the engine close.
+        """
+        async with self._lock:
+            engine, self._engine = self._engine, None
+            if engine is not None:
+                closing = asyncio.get_running_loop().create_task(
+                    self._release(engine, self._closing),
+                    name="mcp-capability-router:retriever:close",
+                )
+                closing.add_done_callback(consume_outcome)
+                self._closing = closing
+            closing = self._closing
+        if closing is None:
             return
+        try:
+            await asyncio.shield(closing)
+        except asyncio.CancelledError:
+            # A close that this call did not see finish stays for the next call.
+            if closing.cancelled() and self._closing is closing:
+                self._closing = None
+            raise
+        except BaseException:
+            if self._closing is closing:
+                self._closing = None
+            raise
+        if self._closing is closing:
+            self._closing = None
+
+    async def _release(self, engine: RetrievalEngine, previous: asyncio.Task[None] | None) -> None:
+        """Close `engine` once its queries finish, with any unreported earlier close."""
+        errors: list[BaseException] = []
+        if previous is not None:
+            await asyncio.wait((previous,))
+            if not previous.cancelled() and (error := previous.exception()) is not None:
+                errors.append(error)
+        await self._idle.wait()
         self._tokenizer = _CapabilityTokenizer()
-        self._texts.clear()
-        self._ids.clear()
-        self._keys.clear()
-        self._groups.clear()
-        self._groups_by_server.clear()
-        self._groups_by_type.clear()
-        self._sources.clear()
-        self._seen.clear()
-        await engine.close()
+        for index in (
+            self._texts,
+            self._ids,
+            self._keys,
+            self._groups,
+            self._groups_by_server,
+            self._groups_by_type,
+            self._sources,
+            self._seen,
+        ):
+            index.clear()
+        try:
+            await engine.close()
+        except Exception as error:
+            errors.append(error)
+        if len(errors) == 1:
+            raise errors[0]
+        if errors:
+            msg = "errors while closing the retriever"
+            raise BaseExceptionGroup(msg, errors)
 
     async def forget(self, capability_ids: Collection[str]) -> None:
         """Delete removed capabilities from the index."""
@@ -632,11 +708,16 @@ class LoomRetriever(CapabilityRetriever):
                     else:
                         missing += 1
             await self._evict(engine)
+            self._leases += 1
+            self._idle.clear()
             return engine, len(by_id) - missing
 
     async def _start(self) -> RetrievalEngine:
         if self._engine is not None:
             return self._engine
+        if self._closing is not None:
+            # A new engine starts only once the previous one has closed.
+            await asyncio.wait((self._closing,))
         settings = self._settings
         components = settings.components or Components()
         tokenizer = self._tokenizer if components.tokenizer is None else components.tokenizer
@@ -700,10 +781,12 @@ class LoomRetriever(CapabilityRetriever):
                         principal=self._settings.principal,
                     )
                 )
-            except _CONFIGURATION_ERRORS as error:
+            except BaseException as error:
                 for _, _, text in batch:
                     self._tokenizer.discard(text)
-                raise ConfigurationError(str(error)) from error
+                if isinstance(error, _CONFIGURATION_ERRORS):
+                    raise ConfigurationError(str(error)) from error
+                raise
             indexed = {
                 result.document_id for result in report.documents if result.outcome in _INDEXED
             }

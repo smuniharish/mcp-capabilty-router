@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING, Any
 
+import retrievalloom
 from fastmcp import FastMCP
 from mcp import types
 
@@ -20,6 +21,8 @@ from mcp_capability_router import (
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
+
+    import pytest
 
 
 def mcp_tool(name: str, description: str = "", **fields: Any) -> types.Tool:
@@ -183,3 +186,51 @@ def demo_server() -> FastMCP:
 def capability_ids(capabilities: Sequence[Capability]) -> list[str]:
     """Return the IDs of `capabilities`, in order."""
     return [capability.capability_id for capability in capabilities]
+
+
+class Gate:
+    """Holds every call of a `RetrievalEngine` method until released, counting them.
+
+    The method runs once released; `error`, if given, is raised after it ran.
+    """
+
+    def __init__(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        method: str,
+        *,
+        released: bool = False,
+        error: Exception | None = None,
+    ) -> None:
+        self.calls = 0
+        self.entered = asyncio.Event()
+        self.release = asyncio.Event()
+        self._called = asyncio.Condition()
+        if released:
+            self.release.set()
+        original = getattr(retrievalloom.RetrievalEngine, method)
+        gate = self
+
+        async def gated(engine: retrievalloom.RetrievalEngine, *args: Any, **kwargs: Any) -> Any:
+            async with gate._called:
+                gate.calls += 1
+                gate.entered.set()
+                gate._called.notify_all()
+            await gate.release.wait()
+            result = await original(engine, *args, **kwargs)
+            if error is not None:
+                raise error
+            return result
+
+        monkeypatch.setattr(retrievalloom.RetrievalEngine, method, gated)
+
+    async def reached(self, calls: int) -> None:
+        """Wait until the method has been called `calls` times."""
+        async with self._called:
+            await self._called.wait_for(lambda: self.calls >= calls)
+
+
+async def settle() -> None:
+    """Let every task that can make progress run until it blocks."""
+    for _ in range(50):
+        await asyncio.sleep(0)

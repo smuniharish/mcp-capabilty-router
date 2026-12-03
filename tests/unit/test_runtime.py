@@ -29,6 +29,7 @@ from mcp_capability_router import (
     RefreshPolicy,
     RefreshServersRequest,
     RegisterServerRequest,
+    RegistryListRequest,
     ResiliencePolicy,
     ResolveToolRequest,
     ResourceTemplate,
@@ -47,16 +48,25 @@ from mcp_capability_router import (
 )
 from tests.support import (
     FakeAdapter,
+    Gate,
     capability_ids,
     mcp_prompt,
     mcp_resource,
     mcp_template,
     mcp_tool,
+    settle,
     tool,
 )
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Callable, Collection, Iterable, Mapping
+    from collections.abc import (
+        AsyncIterator,
+        Callable,
+        Collection,
+        Iterable,
+        Mapping,
+        Sequence,
+    )
 
     from mcp_capability_router import MCPAdapter
 
@@ -628,6 +638,62 @@ class TestOperations:
 
 
 class TestClose:
+    async def test_close_waits_for_running_retrievals_and_refuses_new_ones(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        search = Gate(monkeypatch, "retrieve")
+        closes = Gate(monkeypatch, "close", released=True)
+        runtime = MCPRuntime()
+        await register(runtime, "crm", refresh=ON_REGISTER)
+        queries = [
+            asyncio.create_task(runtime.retrieve(retrieve(query, limit=1)))
+            for query in ("search records", "delete a record")
+        ]
+        await search.reached(2)
+        closing = asyncio.create_task(runtime.close())
+        await settle()
+        assert not closing.done()
+        assert closes.calls == 0
+        with pytest.raises(RuntimeClosedError):
+            await runtime.retrieve(retrieve("search"))
+        search.release.set()
+        assert [capability_ids(ranked) for ranked in await asyncio.gather(*queries)] == [
+            ["crm:tool:search"],
+            ["crm:tool:delete"],
+        ]
+        await closing
+        assert closes.calls == 1
+        assert isinstance(runtime.retriever, LoomRetriever)
+        assert runtime.retriever.engine is None
+
+    async def test_a_retrieval_overtaken_by_close_does_not_restart_the_retriever(self) -> None:
+        class Gated(InMemoryRegistry):
+            def __init__(self) -> None:
+                super().__init__()
+                self.listing = asyncio.Event()
+                self.release = asyncio.Event()
+
+            async def list(
+                self, request: RegistryListRequest | None = None
+            ) -> Sequence[Capability]:
+                # Read before blocking, as a durable registry still holds rows after close.
+                found = await super().list(request)
+                self.listing.set()
+                await self.release.wait()
+                return found
+
+        registry = Gated()
+        runtime = MCPRuntime(RuntimeConfig(registry=registry))
+        await registry.upsert_many([tool("crm", "search", "Search records")])
+        query = asyncio.create_task(runtime.retrieve(retrieve("search", include_unhealthy=True)))
+        await registry.listing.wait()
+        await runtime.close()
+        registry.release.set()
+        with pytest.raises(RuntimeClosedError):
+            await query
+        assert isinstance(runtime.retriever, LoomRetriever)
+        assert runtime.retriever.engine is None
+
     async def test_close_is_idempotent_and_final(self) -> None:
         factory = Factory()
         runtime = MCPRuntime()

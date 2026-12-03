@@ -258,7 +258,8 @@ of the result. The cache runs outside circuit breaking, allowing a cached
 read while the server is down.
 
 Results are shared only within a partition. By default each authenticated gateway
-caller has its own, from the client ID, subject, and scopes of its access token; pass
+caller has its own, from a fingerprint of its access token's whole authorization
+context, including claims such as a tenant or a role; pass
 `partition`, a function of the `OperationContext`, to separate tenants or users in
 another way. See [Isolation and security](security.md#keep-cached-results-apart).
 

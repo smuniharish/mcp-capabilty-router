@@ -79,9 +79,10 @@ The gateway can call every tool of every registered server.
   The router does not authenticate callers itself; authorization beyond that is up to
   your interceptors.
 - Serve one gateway per tenant or trust boundary, from that boundary's runtime.
-- `ToolResultCache` partitions results by the access token of the caller (client,
-  subject, and scopes), so authenticated callers never share cached results.
-  Without authentication every caller shares one partition.
+- `ToolResultCache` partitions results by the authorization context of the caller's
+  access token (client, subject, scopes, resource, and claims such as a tenant or a
+  role), so authenticated callers with different authorizations never share cached
+  results. Without authentication every caller shares the `"anonymous"` partition.
 - Enforce policies in [interceptors](security.md#restrict-tools); they apply to
   gateway calls like to any other.
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import gc
 import re
@@ -38,7 +39,7 @@ from mcp_capability_router import (
 )
 from mcp_capability_router import retrieval as retrieval_module
 from mcp_capability_router.retrieval import _CapabilityTokenizer, _document_id, _terms, _words
-from tests.support import capability_ids, prompt, resource, tool
+from tests.support import Gate, capability_ids, prompt, resource, settle, tool
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Sequence
@@ -621,6 +622,263 @@ class TestKeyword:
         assert capability_ids(ranked) == ["s:tool:send_email"]
 
 
+def email(query: str = "email") -> CandidateRetrievalRequest:
+    return CandidateRetrievalRequest(query=query, candidates=catalog(), limit=1)
+
+
+def closing_tasks() -> list[asyncio.Task[Any]]:
+    return [
+        task
+        for task in asyncio.all_tasks()
+        if task.get_name() == "mcp-capability-router:retriever:close"
+    ]
+
+
+class TestLifecycle:
+    """Startup, queries, ingestion, deletion, and close never overlap unsafely."""
+
+    async def test_close_waits_for_engine_initialization(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        initialize = Gate(monkeypatch, "initialize")
+        closes = Gate(monkeypatch, "close", released=True)
+        retriever = LoomRetriever()
+        query = asyncio.create_task(retriever.retrieve(email()))
+        await initialize.entered.wait()
+        closing = asyncio.create_task(retriever.close())
+        await settle()
+        assert not closing.done()
+        initialize.release.set()
+        assert capability_ids(await query) == ["s:tool:send_email"]
+        await closing
+        assert (closes.calls, retriever.engine, retriever._leases) == (1, None, 0)
+
+    async def test_close_waits_for_running_queries(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        search = Gate(monkeypatch, "retrieve")
+        closes = Gate(monkeypatch, "close", released=True)
+        retriever = LoomRetriever()
+        queries = [
+            asyncio.create_task(retriever.retrieve(email(query)))
+            for query in ("email", "weather forecast", "read file")
+        ]
+        await search.reached(3)
+        closing = asyncio.create_task(retriever.close())
+        await settle()
+        # The engine is detached at once but stays open under its queries.
+        assert (retriever.engine, closes.calls, closing.done()) == (None, 0, False)
+        late = asyncio.create_task(retriever.retrieve(email()))
+        await settle()
+        assert not late.done()
+        search.release.set()
+        assert [capability_ids(ranked) for ranked in await asyncio.gather(*queries)] == [
+            ["s:tool:send_email"],
+            ["s:tool:forecast"],
+            ["s:tool:read_file"],
+        ]
+        await closing
+        # The late query started a new engine once the first one had closed.
+        assert capability_ids(await late) == ["s:tool:send_email"]
+        assert closes.calls == 1
+        assert retriever.engine is not None
+        await retriever.close()
+        assert closes.calls == 2
+        assert retriever._texts == {}
+        assert not closing_tasks()
+
+    async def test_close_waits_for_ingestion(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        ingest = Gate(monkeypatch, "ingest")
+        closes = Gate(monkeypatch, "close", released=True)
+        retriever = LoomRetriever()
+        query = asyncio.create_task(retriever.retrieve(email()))
+        await ingest.entered.wait()
+        closing = asyncio.create_task(retriever.close())
+        await settle()
+        assert (closing.done(), closes.calls) == (False, 0)
+        assert retriever.engine is not None
+        ingest.release.set()
+        assert capability_ids(await query) == ["s:tool:send_email"]
+        await closing
+        assert closes.calls == 1
+
+    async def test_forget_and_close_never_interleave(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        retriever = LoomRetriever()
+        await retriever.retrieve(email())
+        delete = Gate(monkeypatch, "delete")
+        forgetting = asyncio.create_task(retriever.forget(["s:tool:send_email"]))
+        await delete.entered.wait()
+        closing = asyncio.create_task(retriever.close())
+        await settle()
+        assert not closing.done()
+        assert retriever.engine is not None
+        delete.release.set()
+        await forgetting
+        await closing
+        assert retriever._texts == {}
+        # Forgetting while a detached engine closes leaves it alone.
+        search = Gate(monkeypatch, "retrieve")
+        query = asyncio.create_task(retriever.retrieve(email()))
+        await search.entered.wait()
+        closing = asyncio.create_task(retriever.close())
+        await settle()
+        await retriever.forget(["s:tool:send_email"])
+        assert delete.calls == 1
+        assert "s:tool:send_email" in retriever._texts
+        search.release.set()
+        assert capability_ids(await query) == ["s:tool:send_email"]
+        await closing
+        assert retriever._texts == {}
+
+    async def test_concurrent_closes_share_one_engine_close(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        closes = Gate(monkeypatch, "close")
+        retriever = LoomRetriever()
+        await retriever.retrieve(email())
+        closing = [asyncio.create_task(retriever.close()) for _ in range(3)]
+        await closes.entered.wait()
+        await settle()
+        assert not any(task.done() for task in closing)
+        closes.release.set()
+        await asyncio.gather(*closing)
+        await retriever.close()
+        assert closes.calls == 1
+        assert not closing_tasks()
+
+    async def test_cancelled_initialization_leaves_no_engine(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        initialize = Gate(monkeypatch, "initialize")
+        closes = Gate(monkeypatch, "close", released=True)
+        retriever = LoomRetriever()
+        query = asyncio.create_task(retriever.retrieve(email()))
+        await initialize.entered.wait()
+        query.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await query
+        # The engine that did not start was closed, and nothing was indexed.
+        assert (retriever.engine, closes.calls, retriever._leases) == (None, 1, 0)
+        assert retriever._texts == {}
+        initialize.release.set()
+        assert capability_ids(await retriever.retrieve(email())) == ["s:tool:send_email"]
+        await retriever.close()
+        assert closes.calls == 2
+
+    async def test_cancelled_queries_release_the_engine(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        search = Gate(monkeypatch, "retrieve")
+        retriever = LoomRetriever()
+        queries = [asyncio.create_task(retriever.retrieve(email())) for _ in range(2)]
+        await search.reached(2)
+        assert retriever._leases == 2
+        for query in queries:
+            query.cancel()
+        await asyncio.gather(*queries, return_exceptions=True)
+        assert retriever._leases == 0
+        assert retriever._idle.is_set()
+        await retriever.close()
+        assert retriever.engine is None
+
+    async def test_a_failed_ingestion_leaves_the_retriever_usable(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        retriever = LoomRetriever()
+        ingest = retrievalloom.RetrievalEngine.ingest
+
+        async def fail(*_: object, **__: object) -> None:
+            msg = "store down"
+            raise OSError(msg)
+
+        monkeypatch.setattr(retrievalloom.RetrievalEngine, "ingest", fail)
+        with pytest.raises(OSError, match="store down"):
+            await retriever.retrieve(email())
+        assert (retriever._texts, retriever._tokenizer._documents, retriever._leases) == (
+            {},
+            {},
+            0,
+        )
+        monkeypatch.setattr(retrievalloom.RetrievalEngine, "ingest", ingest)
+        assert capability_ids(await retriever.retrieve(email())) == ["s:tool:send_email"]
+        await retriever.close()
+
+    async def test_a_failed_close_is_reported_once_to_every_waiter(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        closes = Gate(monkeypatch, "close", error=OSError("engine stuck"))
+        retriever = LoomRetriever()
+        await retriever.retrieve(email())
+        closing = [asyncio.create_task(retriever.close()) for _ in range(2)]
+        await closes.entered.wait()
+        closes.release.set()
+        outcomes = await asyncio.gather(*closing, return_exceptions=True)
+        assert [str(outcome) for outcome in outcomes] == ["engine stuck", "engine stuck"]
+        await retriever.close()
+        assert closes.calls == 1
+
+    async def test_a_cancelled_close_reports_its_failure_to_the_next_close(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        closes = Gate(monkeypatch, "close", error=OSError("engine stuck"))
+        retriever = LoomRetriever()
+        await retriever.retrieve(email())
+        first = asyncio.create_task(retriever.close())
+        await closes.entered.wait()
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        # Cancelling the caller does not cancel the close.
+        assert [task.done() for task in closing_tasks()] == [False]
+        closes.release.set()
+        await settle()
+        with pytest.raises(OSError, match="engine stuck"):
+            await retriever.close()
+        await retriever.close()
+        assert closes.calls == 1
+        assert not closing_tasks()
+
+    @pytest.mark.parametrize("fails", [False, True])
+    async def test_a_new_engine_waits_for_an_unreported_close(
+        self, monkeypatch: pytest.MonkeyPatch, fails: bool
+    ) -> None:
+        closes = Gate(monkeypatch, "close", error=OSError("engine stuck") if fails else None)
+        retriever = LoomRetriever()
+        await retriever.retrieve(email())
+        first = asyncio.create_task(retriever.close())
+        await closes.entered.wait()
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        query = asyncio.create_task(retriever.retrieve(email()))
+        await settle()
+        assert not query.done()
+        closes.release.set()
+        assert capability_ids(await query) == ["s:tool:send_email"]
+        if fails:
+            # Both engine closes failed: the unreported one and the new one.
+            with pytest.raises(BaseExceptionGroup) as raised:
+                await retriever.close()
+            assert [str(error) for error in raised.value.exceptions] == ["engine stuck"] * 2
+        else:
+            await retriever.close()
+        await retriever.close()
+        assert closes.calls == 2
+
+    async def test_a_cancelled_engine_close_is_not_awaited_again(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        Gate(monkeypatch, "close")
+        retriever = LoomRetriever()
+        await retriever.retrieve(email())
+        closing = asyncio.create_task(retriever.close())
+        await settle()
+        [task] = closing_tasks()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await closing
+        await retriever.close()
+        assert retriever.engine is None
+
+
 class TestEmbeddings:
     async def test_ranks_by_meaning_and_embeds_each_capability_once(self) -> None:
         embedder = WordEmbedder()
@@ -662,9 +920,10 @@ class TestEmbeddings:
             )
 
     # qdrant-client's local persistence leaks the probe connection it opens on
-    # first use, in every process that keeps a Qdrant collection in files.
+    # first use, in every process that keeps a Qdrant collection in files. The
+    # test collects it itself, so the warning is not reported by a later test.
     @pytest.mark.filterwarnings(
-        "ignore:Exception ignored while finalizing database connection"
+        "ignore:Exception ignored while (finalizing database connection|calling deallocator)"
         ":pytest.PytestUnraisableExceptionWarning"
     )
     async def test_a_restarted_retriever_reuses_stored_documents(self, tmp_path: Path) -> None:
@@ -691,6 +950,7 @@ class TestEmbeddings:
         )
         assert set(capability_ids(ranked)) <= set(capability_ids(others))
         await second.close()
+        gc.collect()
 
 
 class TestComponents:

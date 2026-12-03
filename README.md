@@ -48,8 +48,8 @@ current turn, however many servers and tools you register.
   rejected tool call is never repeated and never opens a circuit.
 - **Any agent framework.** `route_tools` returns ready-to-call tools with a name, a
   description, and a JSON schema, for the OpenAI SDK, Agno, CrewAI, or any other
-  framework. The `langchain` extra adds routing middleware for `create_agent`, Deep
-  Agents, and multi-agent systems, and LangChain tools for LangGraph.
+  framework. The `langchain` extra adds routing middleware for LangChain's
+  `create_agent` and LangGraph multi-agent systems, and LangChain tools for LangGraph.
 - **An MCP gateway.** `as_mcp_server` serves every registered server as one MCP
   server, with tool search, a full catalog, or an experimental code mode, so any MCP
   client gets routing and resilience.
@@ -71,8 +71,8 @@ mcp-capability-router supports Python 3.12 through 3.14.
 pip install mcp-capability-router
 ```
 
-Extras add optional integrations: `langchain` for LangChain, LangGraph, and Deep
-Agents, `codemode` for the gateway's code mode, `otel` for the OpenTelemetry SDK and metrics, `redis` for
+Extras add optional integrations: `langchain` for LangChain and LangGraph,
+`codemode` for the gateway's code mode, `otel` for the OpenTelemetry SDK and metrics, `redis` for
 Redis circuit storage, and `all` for every one of them, such as
 `pip install "mcp-capability-router[langchain,otel]"`. Configure resilience with `MCPRuntime(RuntimeConfig(resilience=ResiliencePolicy(...)))`;
 individual registrations can supply their own policy.
