@@ -10,7 +10,8 @@ embedding model on smaller catalogs.
 With `--scale`, it measures `MCPRuntime.retrieve` end to end over 1,000 to
 100,000 capabilities in 50 servers: enumerating the registry, indexing, the
 median query over the whole catalog and over one server, the query after 1% of
-the capabilities changed, 16 concurrent queries, and the memory retained by the
+the capabilities changed, 16 concurrent queries, and, in a separate run because
+tracing allocations slows indexing severalfold, the memory retained by the
 registry and the index.
 
 Usage:
@@ -133,27 +134,53 @@ async def timed_queries(runtime: MCPRuntime, request: RetrieveRequest) -> float:
     return median_ms(samples)
 
 
+def scale_runtime(candidates: Sequence[Tool]) -> tuple[InMemoryRegistry, MCPRuntime]:
+    registry = InMemoryRegistry()
+    retriever = LoomRetriever(LoomRetrieverConfig(max_documents=len(candidates)))
+    return registry, MCPRuntime(RuntimeConfig(registry=registry, retriever=retriever))
+
+
+async def register_servers(
+    registry: InMemoryRegistry, runtime: MCPRuntime, tools: Sequence[Tool]
+) -> None:
+    await registry.upsert_many(tools)
+    for index in range(SERVERS):
+        await runtime.register(
+            RegisterServerRequest(server_id=f"s{index}", adapter_factory=never_connects)
+        )
+
+
+async def memory_mb(size: int) -> float:
+    """Measure the memory that the registry and the index of `size` capabilities retain.
+
+    Tracing every allocation slows indexing severalfold, so this runs apart from
+    the timed measurements.
+    """
+    tracemalloc.start()
+    try:
+        baseline = tracemalloc.get_traced_memory()[0]
+        candidates = catalog(size)
+        registry, runtime = scale_runtime(candidates)
+        async with runtime:
+            await register_servers(registry, runtime, candidates)
+            await runtime.retrieve(RetrieveRequest(query=QUERIES[0], limit=10))
+            gc.collect()
+            return (tracemalloc.get_traced_memory()[0] - baseline) / 2**20
+    finally:
+        tracemalloc.stop()
+
+
 async def scale(size: int) -> dict[str, float]:
     """Measure `MCPRuntime.retrieve` end to end over `size` capabilities."""
-    tracemalloc.start()
-    baseline = tracemalloc.get_traced_memory()[0]
     candidates = catalog(size)
-    registry = InMemoryRegistry()
-    await registry.upsert_many(candidates)
-    retriever = LoomRetriever(LoomRetrieverConfig(max_documents=size))
+    registry, runtime = scale_runtime(candidates)
     results: dict[str, float] = {}
-    async with MCPRuntime(RuntimeConfig(registry=registry, retriever=retriever)) as runtime:
-        for index in range(SERVERS):
-            await runtime.register(
-                RegisterServerRequest(server_id=f"s{index}", adapter_factory=never_connects)
-            )
+    async with runtime:
+        await register_servers(registry, runtime, candidates)
         everything = RetrieveRequest(query=QUERIES[0], limit=10)
         started = time.perf_counter()
         await runtime.retrieve(everything)
         results["index ms"] = (time.perf_counter() - started) * 1000
-        gc.collect()
-        results["memory MB"] = (tracemalloc.get_traced_memory()[0] - baseline) / 2**20
-        tracemalloc.stop()
 
         started = time.perf_counter()
         for _ in range(ROUNDS):
@@ -181,6 +208,7 @@ async def scale(size: int) -> dict[str, float]:
             )
         )
         results["16 concurrent ms"] = (time.perf_counter() - started) * 1000
+    results["memory MB"] = await memory_mb(size)
     return results
 
 
