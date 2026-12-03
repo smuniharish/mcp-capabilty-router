@@ -82,7 +82,6 @@ class FakeAdapter(MCPAdapter):
         self.calls: list[tuple[str, Any]] = []
         self.connects = 0
         self.closes = 0
-        self.connected = False
         self.delay = 0.0
 
     async def _step(self, method: str, detail: Any = None) -> None:
@@ -96,11 +95,9 @@ class FakeAdapter(MCPAdapter):
     async def connect(self) -> None:
         await self._step("connect")
         self.connects += 1
-        self.connected = True
 
     async def close(self) -> None:
         self.closes += 1
-        self.connected = False
         await self._step("close")
 
     async def list_tools(self) -> list[types.Tool]:
