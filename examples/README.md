@@ -46,15 +46,17 @@ an example needs, such as `pip install "mcp-capability-router[langchain]"`.
 | [`25_official_servers.py`](25_official_servers.py) | The official Git, Fetch, and Everything servers in one registry, with a template and change announcements. | |
 | [`26_dynamic_discovery.py`](26_dynamic_discovery.py) | Servers that add and remove tools, servers that come and go, and bursts of change events. | |
 | [`27_end_to_end.py`](27_end_to_end.py) | A support desk: retrieval, retries, approval, a tenant-partitioned cache, tracing, and the gateway. | `otel` |
+| [`28_langgraph_complete.py`](28_langgraph_complete.py) | A LangGraph workflow over tools (through `ToolNode`), resources, and prompts, with registration from a tool result, a refresh, and error handling. | `langchain` |
 
 ## Features by example
 
 | Feature | Examples |
 | --- | --- |
-| Retrieval of tools, resources, templates, and prompts | 01, 02, 15, 25, 27 |
+| Retrieval of tools, resources, templates, and prompts | 01, 02, 15, 25, 27, 28 |
 | Semantic and reranked retrieval, durable index | 08, 18 |
 | Lazy registration and isolated runtimes | 03 |
-| Refresh policies and change events | 04, 26 |
+| Registration at runtime, including from a tool result | 26, 28 |
+| Refresh policies and change events | 04, 26, 28 |
 | Server change announcements (`on_server_change`) | 25, 26, 27 |
 | Resource templates | 25, 26 |
 | Retries, circuits, timeouts, rate limits, health | 05, 27 |
@@ -62,7 +64,7 @@ an example needs, such as `pip install "mcp-capability-router[langchain]"`.
 | Result caching, partitioned by caller | 17, 19, 27 |
 | Metrics and OpenTelemetry tracing | 06, 16, 27 |
 | SQLite, PostgreSQL, and Redis state | 07, 13, 17 |
-| LangChain, LangGraph, DeepAgents, swarms | 09, 10, 11, 12, 23 |
+| LangChain, LangGraph, DeepAgents, swarms | 09, 10, 11, 12, 23, 28 |
 | Any framework through plain tool descriptions | 22 |
 | MCP gateway and code mode | 20, 21, 23, 27 |
 | Official servers over stdio | 14, 24, 25 |

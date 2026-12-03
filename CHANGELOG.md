@@ -17,7 +17,8 @@ All notable changes are recorded here using
 - `caller_partition` and `ToolResultCacheConfig(partition=...)` keep cached results
   apart between callers, such as the authenticated clients of a gateway.
 - Examples of the official Git, Fetch, and Everything servers, of dynamic discovery,
-  and of a complete deployment, with a table of the features each example shows.
+  of a complete LangGraph workflow with registration from a tool result, and of a
+  complete deployment, with a table of the features each example shows.
 - Benchmarks of retrieval and indexing from 1,000 to 100,000 capabilities.
 
 ### Changed

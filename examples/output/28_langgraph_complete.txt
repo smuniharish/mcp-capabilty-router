@@ -1,0 +1,16 @@
+tool request: 'search customers by name'
+  crm:tool:search_customers -> [{"id":"c-100","name":"Acme Corp","email":"ops@acme.example","plan":"enterprise"}]
+resource request: 'fields of a customer record'
+  crm:resource:crm://schema/customer -> {"id": "string", "name": "string", "email": "string", "plan": "string"}
+prompt request: 'draft a follow-up email'
+  crm:prompt:follow_up -> Write a short, friendly follow-up email to Acme Corp about the renewal.
+tool request: 'refund a paid invoice'
+  registered 'billing', named by the directory
+  billing:tool:issue_refund -> {"invoice_id":"inv-1","refunded":50}
+tool request: 'change the email address of a customer'
+  crm:tool:update_customer_email failed: ToolExecutionError: Error calling tool 'update_customer_email': unknown customer c-999
+prompt request: 'draft a follow-up email'
+  crm:prompt:follow_up failed: InvalidRequestError: prompt 'follow_up' requires the arguments ['topic']
+
+after adding a tool and refreshing crm:
+  crm:tool:merge_customers -> merged c-200 into c-100

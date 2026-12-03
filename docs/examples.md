@@ -179,6 +179,30 @@ Requires the `langchain` extra.
     --8<--
     ```
 
+## A complete LangGraph workflow
+
+Requires the `langchain` extra. The workflow calls tools through LangGraph's
+`ToolNode`, reads resources, renders prompts, and reports errors. When nothing
+matches, a directory MCP tool names a server, which the application registers
+only if it is on an allow-list: registration details are trusted configuration,
+so a tool result or an agent never chooses a transport or a command.
+
+=== "Program"
+
+    ```python
+    --8<--
+    examples/28_langgraph_complete.py
+    --8<--
+    ```
+
+=== "Output"
+
+    ```text
+    --8<--
+    examples/output/28_langgraph_complete.txt
+    --8<--
+    ```
+
 ## Agent middleware
 
 Requires the `langchain` extra and a chat model: set `MCP_ROUTER_EXAMPLE_MODEL`,
