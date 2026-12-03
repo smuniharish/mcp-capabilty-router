@@ -26,6 +26,7 @@ from pydantic import Field, PrivateAttr, model_validator
 
 from ._internal.model import FrozenModel, NonEmptyText, PositiveInt
 from ._internal.naming import qualified_tool_name
+from .contracts import RegistryListRequest
 from .errors import ConfigurationError, MCPCapabilityRouterError
 from .inputs import (
     CapabilityRequest,
@@ -188,7 +189,7 @@ class _GatewayResourceTemplate(MCPResourceTemplate):
         component._runtime = runtime
         return component
 
-    async def _read(self, uri: str, params: dict[str, Any]) -> ResourceResult:  # noqa: ARG002
+    async def _read(self, uri: str, params: dict[str, Any]) -> ResourceResult:  # noqa: ARG002 - FastMCP's signature
         """Read the resource that `params` name through the runtime."""
         capability_id = _capability_id(self.meta)
         values = {
@@ -276,7 +277,7 @@ class RouterProvider(Provider):
         return self._runtime
 
     async def _capabilities(self, kind: CapabilityType) -> Sequence[Capability]:
-        capabilities = await self._runtime.registry.list(type=kind)
+        capabilities = await self._runtime.registry.list(RegistryListRequest(type=kind))
         order = {server_id: index for index, server_id in enumerate(self._runtime.servers)}
         return sorted(
             capabilities,
@@ -503,7 +504,7 @@ def _reject(options: Mapping[str, Any], field: str, *keys: str) -> None:
         raise ValueError(msg)
 
 
-def build_server(runtime: MCPRuntime, config: GatewayConfig) -> FastMCP:
+def _build_server(runtime: MCPRuntime, config: GatewayConfig) -> FastMCP:
     """Build the gateway server; see `MCPRuntime.as_mcp_server`."""
     options = dict(config.server_options)
     transforms = list(options.pop("transforms", None) or ())

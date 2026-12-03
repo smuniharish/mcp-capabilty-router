@@ -71,7 +71,7 @@ broken by capability ID.
 ```python
 import asyncio
 
-from mcp_capability_router import LoomRetriever, Tool
+from mcp_capability_router import CandidateRetrievalRequest, LoomRetriever, Tool
 
 
 def tool(name: str, description: str, *tags: str) -> Tool:
@@ -100,7 +100,9 @@ async def main() -> None:
         "find files",
         "show what is in a directory",
     ):
-        ranked = await retriever.retrieve(query, CATALOG, limit=2)
+        ranked = await retriever.retrieve(
+            CandidateRetrievalRequest(query=query, candidates=CATALOG, limit=2)
+        )
         print(f"{query}: {[capability.name for capability in ranked]}")
     await retriever.close()
 

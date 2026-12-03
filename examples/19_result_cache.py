@@ -7,6 +7,7 @@ from fastmcp import FastMCP
 from mcp_capability_router import (
     ExecuteRequest,
     InMemoryResultCacheStore,
+    InMemoryResultCacheStoreConfig,
     MCPRuntime,
     RefreshPolicy,
     RegisterServerRequest,
@@ -28,7 +29,7 @@ async def main() -> None:
         await asyncio.sleep(0.01)
         return f"{sku}: 42"
 
-    store = InMemoryResultCacheStore(max_entries=100)
+    store = InMemoryResultCacheStore(InMemoryResultCacheStoreConfig(max_entries=100))
     cache = ToolResultCache(ToolResultCacheConfig(ttl=60, store=store))
     stock_a1 = ExecuteRequest(capability_id="inventory:tool:stock", arguments={"sku": "A1"})
     async with MCPRuntime(RuntimeConfig(interceptors=[cache])) as runtime:

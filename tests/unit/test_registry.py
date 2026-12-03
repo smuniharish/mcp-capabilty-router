@@ -1,6 +1,11 @@
 from __future__ import annotations
 
-from mcp_capability_router import CapabilityRegistry, CapabilityType, InMemoryRegistry
+from mcp_capability_router import (
+    CapabilityRegistry,
+    CapabilityType,
+    InMemoryRegistry,
+    RegistryListRequest,
+)
 from tests.support import capability_ids, prompt, resource, tool
 
 
@@ -26,18 +31,18 @@ async def test_upsert_get_and_list_with_filters() -> None:
         "git:prompt:plan",
         "git:tool:status",
     ]
-    assert capability_ids(await registry.list(server_id="git")) == [
+    assert capability_ids(await registry.list(RegistryListRequest(server_id="git"))) == [
         "git:prompt:plan",
         "git:tool:status",
     ]
-    assert capability_ids(await registry.list(type=CapabilityType.TOOL)) == [
+    assert capability_ids(await registry.list(RegistryListRequest(type=CapabilityType.TOOL))) == [
         "fs:tool:read",
         "git:tool:status",
     ]
-    assert capability_ids(await registry.list(server_id="fs", type=CapabilityType.RESOURCE)) == [
-        "fs:resource:file:///a"
-    ]
-    assert await registry.list(server_id="unknown") == []
+    assert capability_ids(
+        await registry.list(RegistryListRequest(server_id="fs", type=CapabilityType.RESOURCE))
+    ) == ["fs:resource:file:///a"]
+    assert await registry.list(RegistryListRequest(server_id="unknown")) == []
 
 
 async def test_get_many_returns_the_stored_capabilities_by_id() -> None:
@@ -59,8 +64,8 @@ async def test_upsert_replaces_and_moves_between_servers() -> None:
         capability_id="a:tool:t", server_id="b", name="t", description="moved"
     )
     await registry.upsert_many([moved])
-    assert await registry.list(server_id="a") == []
-    assert await registry.list(server_id="b") == [moved]
+    assert await registry.list(RegistryListRequest(server_id="a")) == []
+    assert await registry.list(RegistryListRequest(server_id="b")) == [moved]
 
 
 async def test_remove_and_remove_server() -> None:
@@ -68,9 +73,9 @@ async def test_remove_and_remove_server() -> None:
     await registry.upsert_many([tool("a", "x"), tool("a", "y"), tool("b", "z")])
     await registry.remove("a:tool:x")
     await registry.remove("a:tool:x")
-    assert capability_ids(await registry.list(server_id="a")) == ["a:tool:y"]
+    assert capability_ids(await registry.list(RegistryListRequest(server_id="a"))) == ["a:tool:y"]
     await registry.remove("a:tool:y")
-    assert await registry.list(server_id="a") == []
+    assert await registry.list(RegistryListRequest(server_id="a")) == []
     await registry.remove_server("b")
     await registry.remove_server("b")
     assert await registry.list() == []

@@ -33,21 +33,35 @@ on a CPU, indexing 1,000 capabilities takes about 56 s and a query about 62 ms.
 ### Large catalogs
 
 `MCPRuntime.retrieve` end to end, with 50 servers sharing the catalog and one
-capability in ten a prompt. "Changed" and "deleted" are the next query after that
-many capabilities changed or were removed, so they include the incremental index
-update:
+capability in ten a prompt. The following measurements use the indexed registry;
+tests and examples ran concurrently, so they are indicative rather than controlled.
+Times are medians, apart from the first query and the 16-query batch. Full
+one-server and 50-server results, registry updates, removals, and memory overhead
+are in the [benchmark results](https://github.com/smuniharish/mcp-capabilty-router/blob/master/benchmarks/README.md#end-to-end-results).
 
-| Capabilities | Index | Query | One server | Prompts only | 1 changed | 1% changed | 1% deleted | 16 concurrent | Memory |
-| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1,000 | 1.7 s | 13 ms | 6 ms | 8 ms | 53 ms | 60 ms | 46 ms | 206 ms | 5 MB |
-| 10,000 | 7.7 s | 16 ms | 17 ms | 21 ms | 69 ms | 123 ms | 123 ms | 256 ms | 32 MB |
-| 50,000 | 38 s | 39 ms | 49 ms | 47 ms | 115 ms | 515 ms | 288 ms | 650 ms | 159 MB |
-| 100,000 | 85 s | 71 ms | 77 ms | 96 ms | 213 ms | 1.3 s | 1.3 s | 1.4 s | 332 MB |
+| Capabilities | First query | Global | One server | Type | Server + type | 16 concurrent | Memory |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,000 | 2.1 s | 17.6 ms | 8.8 ms | 13.5 ms | 8.6 ms | 436 ms | 5.3 MiB |
+| 10,000 | 8.1 s | 21.6 ms | 22.8 ms | 24.7 ms | 16.9 ms | 330 ms | 32.6 MiB |
+| 50,000 | 45.7 s | 47.3 ms | 68.1 ms | 46.9 ms | 72.0 ms | 585 ms | 162.5 MiB |
+| 100,000 | 107.5 s | 78.1 ms | 81.2 ms | 59.8 ms | 73.2 ms | 1.3 s | 338.7 MiB |
 
-Listing the registry takes under 2 ms even at 100,000 capabilities; the query time
-is the search itself. A query scoped to one server or one capability type still
-costs more than its share of the catalog, because RetrievalLoom evaluates the
-filter for every matching posting of the query terms.
+`InMemoryRegistry` now maintains secondary indexes for server, capability type, and
+the server/type pair. An unfiltered listing remains O(N) and returns all N
+capabilities; a filtered listing takes O(k) time to copy its k matches, plus
+constant-time average index selection. Upserts and removals update a fixed number
+of indexes in average constant time per capability, and removing a server takes
+O(k) for that server. The indexes use O(N) additional references and mapping
+entries. Custom registries remain supported and determine their own filtering
+complexity.
+
+The runtime still obtains and passes a candidate sequence to RetrievalLoom, so a
+global retrieval necessarily materializes all candidates. Server/type filters
+avoid materializing unrelated registry entries; the retriever additionally uses
+the indexed server and type metadata to narrow its RetrievalLoom filter. This does
+not make the entire search O(k): RetrievalLoom's search cost depends on the query
+terms, indexed documents, and filter evaluation. These timings do not establish
+an end-to-end speedup against a controlled pre-index run.
 
 ### Refresh and execution
 
@@ -59,10 +73,12 @@ filter for every matching posting of the query terms.
 
 ## Tuning advice
 
-**Narrow the candidates.** Retrieval time grows with the number of candidates.
-Pass `type` and `server_id` when you know them, and scope agents to the
-servers they need. `LoomRetriever` indexes each capability once and again only
-when its text changes, and searches only the candidates of each query.
+**Narrow the candidates.** Pass `type` and `server_id` when you know them, and
+scope agents to the servers they need. The default in-memory registry selects
+matching candidates from secondary indexes; custom registries should provide
+equivalent indexed filtering when their catalogs are large. `LoomRetriever`
+indexes each capability once and again only when its text changes, and searches
+only the candidates of each query.
 
 **Prefer change notifications to short intervals.** Every refresh lists the whole
 server, even when nothing changed. Refresh on `list_changed` notifications or on query

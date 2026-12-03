@@ -41,6 +41,8 @@ MCPCapabilityRouterError
 
 ::: mcp_capability_router.RefreshError
 
+::: mcp_capability_router.RefreshFailure
+
 ::: mcp_capability_router.CircuitOpenError
 
 ::: mcp_capability_router.ServerError

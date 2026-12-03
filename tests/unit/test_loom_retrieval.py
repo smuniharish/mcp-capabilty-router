@@ -26,6 +26,7 @@ from retrievalloom.contracts.models import RerankerABC, RerankItem, RerankScore
 from retrievalloom.index.text import SimpleTokenizer
 
 from mcp_capability_router import (
+    CandidateRetrievalRequest,
     CapabilityRetriever,
     ConfigurationError,
     Embedder,
@@ -37,7 +38,7 @@ from mcp_capability_router import (
 )
 from mcp_capability_router import retrieval as retrieval_module
 from mcp_capability_router.retrieval import _CapabilityTokenizer, _document_id, _terms, _words
-from tests.support import capability_ids, resource, tool
+from tests.support import capability_ids, prompt, resource, tool
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Sequence
@@ -199,7 +200,10 @@ class TestConfiguration:
             LoomRetrieverConfig(**arguments)
 
     async def test_skips_empty_candidates(self, retriever: LoomRetriever) -> None:
-        assert await retriever.retrieve("x", [], limit=3) == []
+        assert (
+            await retriever.retrieve(CandidateRetrievalRequest(query="x", candidates=[], limit=3))
+            == []
+        )
         assert retriever.engine is None
 
     @pytest.mark.parametrize("method", ["initialize", "ingest", "retrieve"])
@@ -213,7 +217,9 @@ class TestConfiguration:
         monkeypatch.setattr(retrievalloom.RetrievalEngine, method, fail)
         retriever = LoomRetriever()
         with pytest.raises(ConfigurationError, match="unsupported"):
-            await retriever.retrieve("email", catalog(), limit=1)
+            await retriever.retrieve(
+                CandidateRetrievalRequest(query="email", candidates=catalog(), limit=1)
+            )
         indexed = method == "retrieve"
         assert bool(retriever._texts) is indexed
         assert bool(retriever._tokenizer._documents) is indexed
@@ -222,7 +228,9 @@ class TestConfiguration:
 
     async def test_a_given_config_replaces_the_defaults(self) -> None:
         retriever = loom(config=EngineConfig())
-        ranked = await retriever.retrieve("email", catalog(), limit=1)
+        ranked = await retriever.retrieve(
+            CandidateRetrievalRequest(query="email", candidates=catalog(), limit=1)
+        )
         assert capability_ids(ranked) == ["s:tool:send_email"]
         await retriever.close()
 
@@ -238,7 +246,11 @@ class TestKeyword:
         ]
 
         async def ids(query: str) -> list[str]:
-            return capability_ids(await retriever.retrieve(query, candidates, limit=5))
+            return capability_ids(
+                await retriever.retrieve(
+                    CandidateRetrievalRequest(query=query, candidates=candidates, limit=5)
+                )
+            )
 
         assert await ids("read") == ["s:tool:read_text_file"]
         assert await ids("files") == ["s:tool:read_text_file"]
@@ -254,7 +266,11 @@ class TestKeyword:
             tool("s", "b_tagged", tags=frozenset({"search"})),
             tool("s", "a_search_named", "Find by name"),
         ]
-        assert capability_ids(await retriever.retrieve("search", candidates, limit=3)) == [
+        assert capability_ids(
+            await retriever.retrieve(
+                CandidateRetrievalRequest(query="search", candidates=candidates, limit=3)
+            )
+        ) == [
             "s:tool:a_search_named",
             "s:tool:b_tagged",
             "s:tool:c_describes",
@@ -263,7 +279,9 @@ class TestKeyword:
     async def test_rare_words_outweigh_common_words(self, retriever: LoomRetriever) -> None:
         candidates = [tool("s", f"file_tool_{index}", "file utility") for index in range(9)]
         candidates.append(tool("s", "archive", "file archive utility"))
-        ranked = await retriever.retrieve("archive file", candidates, limit=3)
+        ranked = await retriever.retrieve(
+            CandidateRetrievalRequest(query="archive file", candidates=candidates, limit=3)
+        )
         assert ranked[0].capability_id == "s:tool:archive"
 
     async def test_resource_uris_and_titles_are_searchable(self, retriever: LoomRetriever) -> None:
@@ -271,22 +289,34 @@ class TestKeyword:
             resource("s", "resource://notes/readme", "readme"),
             tool("s", "x1", title="Weather forecast"),
         ]
-        assert capability_ids(await retriever.retrieve("notes", candidates, limit=2)) == [
-            "s:resource:resource://notes/readme"
-        ]
-        assert capability_ids(await retriever.retrieve("weather", candidates, limit=2)) == [
-            "s:tool:x1"
-        ]
+        assert capability_ids(
+            await retriever.retrieve(
+                CandidateRetrievalRequest(query="notes", candidates=candidates, limit=2)
+            )
+        ) == ["s:resource:resource://notes/readme"]
+        assert capability_ids(
+            await retriever.retrieve(
+                CandidateRetrievalRequest(query="weather", candidates=candidates, limit=2)
+            )
+        ) == ["s:tool:x1"]
 
     async def test_queries_without_words_list_candidates_by_id(
         self, retriever: LoomRetriever
     ) -> None:
         candidates = [tool("s", "b"), tool("s", "a"), tool("s", "c")]
-        assert capability_ids(await retriever.retrieve("", candidates, limit=2)) == [
+        assert capability_ids(
+            await retriever.retrieve(
+                CandidateRetrievalRequest(query="", candidates=candidates, limit=2)
+            )
+        ) == [
             "s:tool:a",
             "s:tool:b",
         ]
-        assert capability_ids(await retriever.retrieve("the of", candidates, limit=5)) == [
+        assert capability_ids(
+            await retriever.retrieve(
+                CandidateRetrievalRequest(query="the of", candidates=candidates, limit=5)
+            )
+        ) == [
             "s:tool:a",
             "s:tool:b",
             "s:tool:c",
@@ -295,23 +325,33 @@ class TestKeyword:
     async def test_ties_are_broken_by_capability_id(self, retriever: LoomRetriever) -> None:
         names = ["delta", "alpha", "echo", "charlie", "bravo"]
         candidates = [tool("s", name, "search records") for name in names]
-        ranked = await retriever.retrieve("search", candidates, limit=2)
+        ranked = await retriever.retrieve(
+            CandidateRetrievalRequest(query="search", candidates=candidates, limit=2)
+        )
         assert capability_ids(ranked) == ["s:tool:alpha", "s:tool:bravo"]
         candidates.append(tool("s", "search", "search"))
-        ranked = await retriever.retrieve("search", list(reversed(candidates)), limit=3)
+        ranked = await retriever.retrieve(
+            CandidateRetrievalRequest(
+                query="search", candidates=list(reversed(candidates)), limit=3
+            )
+        )
         assert capability_ids(ranked) == ["s:tool:search", "s:tool:alpha", "s:tool:bravo"]
 
     async def test_capabilities_with_the_same_text_are_all_returned(
         self, retriever: LoomRetriever
     ) -> None:
         candidates = [tool("b", "search", "Search"), tool("a", "search", "Search")]
-        ranked = await retriever.retrieve("search", candidates, limit=2)
+        ranked = await retriever.retrieve(
+            CandidateRetrievalRequest(query="search", candidates=candidates, limit=2)
+        )
         assert capability_ids(ranked) == ["a:tool:search", "b:tool:search"]
 
     async def test_only_the_given_candidates_are_returned(
         self, retriever: LoomRetriever, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        await retriever.retrieve("email", catalog(), limit=3)
+        await retriever.retrieve(
+            CandidateRetrievalRequest(query="email", candidates=catalog(), limit=3)
+        )
         engine = retriever.engine
         assert engine is not None
         filters: list[object] = []
@@ -322,10 +362,19 @@ class TestKeyword:
             return await search(request)
 
         monkeypatch.setattr(engine, "retrieve", spy)
-        assert await retriever.retrieve("email", catalog()[:1], limit=3) == []
-        ranked = await retriever.retrieve("email file", catalog()[:2], limit=3)
+        assert (
+            await retriever.retrieve(
+                CandidateRetrievalRequest(query="email", candidates=catalog()[:1], limit=3)
+            )
+            == []
+        )
+        ranked = await retriever.retrieve(
+            CandidateRetrievalRequest(query="email file", candidates=catalog()[:2], limit=3)
+        )
         assert sorted(capability_ids(ranked)) == ["s:tool:read_file", "s:tool:send_email"]
-        await retriever.retrieve("email", catalog(), limit=3)
+        await retriever.retrieve(
+            CandidateRetrievalRequest(query="email", candidates=catalog(), limit=3)
+        )
         first, second, third = filters
         assert isinstance(first, In)
         assert first.values == (_document_id("s:tool:read_file"),)
@@ -340,7 +389,11 @@ class TestKeyword:
             server_id: [tool(server_id, f"send_{i}", "Send an email") for i in range(4)]
             for server_id in ("a", "b", "c")
         }
-        await retriever.retrieve("email", [c for group in servers.values() for c in group], limit=1)
+        await retriever.retrieve(
+            CandidateRetrievalRequest(
+                query="email", candidates=[c for group in servers.values() for c in group], limit=1
+            )
+        )
         engine = retriever.engine
         assert engine is not None
         filters: list[object] = []
@@ -351,9 +404,13 @@ class TestKeyword:
             return await search(request)
 
         monkeypatch.setattr(engine, "retrieve", spy)
-        ranked = await retriever.retrieve("email", servers["a"], limit=10)
+        ranked = await retriever.retrieve(
+            CandidateRetrievalRequest(query="email", candidates=servers["a"], limit=10)
+        )
         assert capability_ids(ranked) == capability_ids(servers["a"])
-        ranked = await retriever.retrieve("email", servers["b"][:3], limit=10)
+        ranked = await retriever.retrieve(
+            CandidateRetrievalRequest(query="email", candidates=servers["b"][:3], limit=10)
+        )
         assert capability_ids(ranked) == capability_ids(servers["b"][:3])
         assert filters == [
             In(field="server_id", values=("a",)),
@@ -365,23 +422,90 @@ class TestKeyword:
             ),
         ]
         await retriever.forget(capability_ids(servers["c"]))
-        assert set(retriever._servers) == {"a", "b"}
+        assert set(retriever._groups) == {("a", "tool"), ("b", "tool")}
+        assert retriever._groups_by_server == {
+            "a": {("a", "tool")},
+            "b": {("b", "tool")},
+        }
+        assert retriever._groups_by_type == {"tool": {("a", "tool"), ("b", "tool")}}
+
+    async def test_queries_over_one_type_filter_by_type(
+        self, retriever: LoomRetriever, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        tools = [
+            tool(server_id, f"send_{i}", "Send an email") for server_id in "ab" for i in range(4)
+        ]
+        prompts = [
+            prompt(server_id, f"email_{i}", description="Write an email")
+            for server_id in "ab"
+            for i in range(6)
+        ]
+        await retriever.retrieve(
+            CandidateRetrievalRequest(query="email", candidates=tools + prompts, limit=1)
+        )
+        engine = retriever.engine
+        assert engine is not None
+        filters: list[object] = []
+        search = engine.retrieve
+
+        async def spy(request: RetrievalRequest) -> Any:
+            filters.append(request.filters)
+            return await search(request)
+
+        monkeypatch.setattr(engine, "retrieve", spy)
+        ranked = await retriever.retrieve(
+            CandidateRetrievalRequest(query="email", candidates=prompts, limit=20)
+        )
+        assert sorted(capability_ids(ranked)) == sorted(capability_ids(prompts))
+        ranked = await retriever.retrieve(
+            CandidateRetrievalRequest(query="email", candidates=prompts[:5], limit=10)
+        )
+        assert sorted(capability_ids(ranked)) == sorted(capability_ids(prompts[:5]))
+        assert filters == [
+            In(field="type", values=("prompt",)),
+            retrievalloom.And(
+                clauses=(
+                    In(field="server_id", values=("a",)),
+                    In(field="type", values=("prompt",)),
+                    Not(clause=In(field="_id", values=(_document_id("a:prompt:email_5"),))),
+                )
+            ),
+        ]
 
     async def test_changed_capabilities_are_reindexed(self, retriever: LoomRetriever) -> None:
-        assert capability_ids(await retriever.retrieve("old", [tool("s", "x", "old")], limit=1))
+        assert capability_ids(
+            await retriever.retrieve(
+                CandidateRetrievalRequest(query="old", candidates=[tool("s", "x", "old")], limit=1)
+            )
+        )
         changed = [tool("s", "x", "new")]
-        assert capability_ids(await retriever.retrieve("new", changed, limit=1)) == ["s:tool:x"]
-        assert await retriever.retrieve("old", changed, limit=1) == []
+        assert capability_ids(
+            await retriever.retrieve(
+                CandidateRetrievalRequest(query="new", candidates=changed, limit=1)
+            )
+        ) == ["s:tool:x"]
+        assert (
+            await retriever.retrieve(
+                CandidateRetrievalRequest(query="old", candidates=changed, limit=1)
+            )
+            == []
+        )
         assert list(retriever._tokenizer._documents) == [document_text(changed[0])]
 
     async def test_rejected_capabilities_are_not_indexed(self) -> None:
         config = EngineConfig(ingestion=IngestionConfig(limits=IngestionLimits(max_text_chars=40)))
         retriever = loom(config=config)
         short, long = tool("s", "mail", "Mail"), tool("s", "mail_all", "Mail " * 20)
-        ranked = await retriever.retrieve("mail", [short, long], limit=2)
+        ranked = await retriever.retrieve(
+            CandidateRetrievalRequest(query="mail", candidates=[short, long], limit=2)
+        )
         assert capability_ids(ranked) == ["s:tool:mail"]
         assert set(retriever._texts) == {"s:tool:mail"}
-        await retriever.retrieve("mail", [tool("s", "mail", "Mail " * 20)], limit=1)
+        await retriever.retrieve(
+            CandidateRetrievalRequest(
+                query="mail", candidates=[tool("s", "mail", "Mail " * 20)], limit=1
+            )
+        )
         assert retriever._texts["s:tool:mail"] == document_text(short)
         await retriever.close()
 
@@ -390,7 +514,9 @@ class TestKeyword:
             ingestion=IngestionConfig(limits=IngestionLimits(max_documents_per_call=2))
         )
         retriever = loom(config=config)
-        ranked = await retriever.retrieve("weather", catalog(), limit=1)
+        ranked = await retriever.retrieve(
+            CandidateRetrievalRequest(query="weather", candidates=catalog(), limit=1)
+        )
         assert capability_ids(ranked) == ["s:tool:forecast"]
         assert len(retriever._texts) == 3
         await retriever.close()
@@ -398,13 +524,26 @@ class TestKeyword:
     async def test_least_recently_seen_capabilities_are_evicted(self) -> None:
         retriever = loom(max_documents=2)
         first, second, third = catalog()
-        await retriever.retrieve("x", [first, second], limit=2)
-        await retriever.retrieve("x", [third], limit=1)
+        await retriever.retrieve(
+            CandidateRetrievalRequest(query="x", candidates=[first, second], limit=2)
+        )
+        await retriever.retrieve(CandidateRetrievalRequest(query="x", candidates=[third], limit=1))
         assert set(retriever._texts) == {second.capability_id, third.capability_id}
-        ranked = await retriever.retrieve("read email", [first, second], limit=2)
+        ranked = await retriever.retrieve(
+            CandidateRetrievalRequest(query="read email", candidates=[first, second], limit=2)
+        )
         assert capability_ids(ranked) == ["s:tool:read_file", "s:tool:send_email"]
         crowded = loom(max_documents=1)
-        assert len(await crowded.retrieve("read email forecast", catalog(), limit=3)) == 3
+        assert (
+            len(
+                await crowded.retrieve(
+                    CandidateRetrievalRequest(
+                        query="read email forecast", candidates=catalog(), limit=3
+                    )
+                )
+            )
+            == 3
+        )
         assert len(crowded._texts) == 3
         await retriever.close()
         await crowded.close()
@@ -412,12 +551,16 @@ class TestKeyword:
     async def test_forget_deletes_removed_capabilities(self, retriever: LoomRetriever) -> None:
         await retriever.forget(["s:tool:read_file"])
         items = catalog()
-        await retriever.retrieve("email", items, limit=3)
+        await retriever.retrieve(
+            CandidateRetrievalRequest(query="email", candidates=items, limit=3)
+        )
         await retriever.forget(["s:tool:send_email", "missing:tool:x"])
         assert "s:tool:send_email" not in retriever._texts
         assert "s:tool:send_email" not in retriever._sources
         assert document_text(items[1]) not in retriever._tokenizer._documents
-        ranked = await retriever.retrieve("email", items[:1] + items[2:], limit=3)
+        ranked = await retriever.retrieve(
+            CandidateRetrievalRequest(query="email", candidates=items[:1] + items[2:], limit=3)
+        )
         assert "s:tool:send_email" not in capability_ids(ranked)
         await retriever.forget(["missing:tool:x"])
 
@@ -425,7 +568,9 @@ class TestKeyword:
         self, retriever: LoomRetriever, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         items = catalog()
-        await retriever.retrieve("email", items, limit=1)
+        await retriever.retrieve(
+            CandidateRetrievalRequest(query="email", candidates=items, limit=1)
+        )
         calls: list[str] = []
         original = retrieval_module.document_text
 
@@ -434,30 +579,45 @@ class TestKeyword:
             return original(capability)
 
         monkeypatch.setattr(retrieval_module, "document_text", counting)
-        await retriever.retrieve("email", items, limit=1)
+        await retriever.retrieve(
+            CandidateRetrievalRequest(query="email", candidates=items, limit=1)
+        )
         assert calls == []
         copies = [dataclasses.replace(item) for item in items]
-        await retriever.retrieve("email", copies, limit=1)
+        await retriever.retrieve(
+            CandidateRetrievalRequest(query="email", candidates=copies, limit=1)
+        )
         assert len(calls) == 3
-        await retriever.retrieve("email", copies, limit=1)
+        await retriever.retrieve(
+            CandidateRetrievalRequest(query="email", candidates=copies, limit=1)
+        )
         assert len(calls) == 3
 
     async def test_close_releases_the_engine(self) -> None:
         retriever = LoomRetriever()
-        await retriever.retrieve("email", catalog(), limit=1)
+        await retriever.retrieve(
+            CandidateRetrievalRequest(query="email", candidates=catalog(), limit=1)
+        )
         first = retriever.engine
         await retriever.close()
         await retriever.close()
         assert retriever.engine is None
         assert retriever._texts == {}
-        assert capability_ids(await retriever.retrieve("email", catalog(), limit=1)) == [
-            "s:tool:send_email"
-        ]
+        assert retriever._groups == {}
+        assert retriever._groups_by_server == {}
+        assert retriever._groups_by_type == {}
+        assert capability_ids(
+            await retriever.retrieve(
+                CandidateRetrievalRequest(query="email", candidates=catalog(), limit=1)
+            )
+        ) == ["s:tool:send_email"]
         assert retriever.engine is not first
         await retriever.close()
 
     async def test_long_queries_are_truncated(self, retriever: LoomRetriever) -> None:
-        ranked = await retriever.retrieve("email " + "x" * 10_000, catalog(), limit=1)
+        ranked = await retriever.retrieve(
+            CandidateRetrievalRequest(query="email " + "x" * 10_000, candidates=catalog(), limit=1)
+        )
         assert capability_ids(ranked) == ["s:tool:send_email"]
 
 
@@ -465,26 +625,41 @@ class TestEmbeddings:
     async def test_ranks_by_meaning_and_embeds_each_capability_once(self) -> None:
         embedder = WordEmbedder()
         retriever = loom(embedder=embedder)
-        ranked = await retriever.retrieve("forecast weather", catalog(), limit=1)
+        ranked = await retriever.retrieve(
+            CandidateRetrievalRequest(query="forecast weather", candidates=catalog(), limit=1)
+        )
         assert capability_ids(ranked) == ["s:tool:forecast"]
-        await retriever.retrieve("email", catalog(), limit=1)
+        await retriever.retrieve(
+            CandidateRetrievalRequest(query="email", candidates=catalog(), limit=1)
+        )
         assert len(embedder.documents) == 3
         changed = [*catalog()[:2], tool("s", "forecast", "Weather forecast for a city")]
-        await retriever.retrieve("weather", changed, limit=1)
+        await retriever.retrieve(
+            CandidateRetrievalRequest(query="weather", candidates=changed, limit=1)
+        )
         assert len(embedder.documents) == 4
         await retriever.close()
 
     async def test_queries_without_words_rank_by_meaning(self) -> None:
         embedder = WordEmbedder()
         retriever = loom(embedder=embedder)
-        assert len(await retriever.retrieve("the", catalog(), limit=3)) == 3
+        assert (
+            len(
+                await retriever.retrieve(
+                    CandidateRetrievalRequest(query="the", candidates=catalog(), limit=3)
+                )
+            )
+            == 3
+        )
         assert embedder.queries[-1] == "the"
         await retriever.close()
 
     async def test_rejects_an_empty_embedding(self) -> None:
         retriever = loom(embedder=WordEmbedder(size=0))
         with pytest.raises(ConfigurationError, match="empty vector"):
-            await retriever.retrieve("x", catalog(), limit=1)
+            await retriever.retrieve(
+                CandidateRetrievalRequest(query="x", candidates=catalog(), limit=1)
+            )
 
     # qdrant-client's local persistence leaks the probe connection it opens on
     # first use, in every process that keeps a Qdrant collection in files.
@@ -496,18 +671,24 @@ class TestEmbeddings:
         embedder = WordEmbedder()
         resources = EngineResources(data_dir=tmp_path)
         first = loom(embedder=embedder, resources=resources)
-        assert capability_ids(await first.retrieve("send email", catalog(), limit=1)) == [
-            "s:tool:send_email"
-        ]
+        assert capability_ids(
+            await first.retrieve(
+                CandidateRetrievalRequest(query="send email", candidates=catalog(), limit=1)
+            )
+        ) == ["s:tool:send_email"]
         await first.close()
         embedded = len(embedder.documents)
         second = loom(embedder=embedder, resources=resources)
-        assert capability_ids(await second.retrieve("read file", catalog(), limit=1)) == [
-            "s:tool:read_file"
-        ]
+        assert capability_ids(
+            await second.retrieve(
+                CandidateRetrievalRequest(query="read file", candidates=catalog(), limit=1)
+            )
+        ) == ["s:tool:read_file"]
         assert len(embedder.documents) == embedded
         others = [c for c in catalog() if c.capability_id != "s:tool:send_email"]
-        ranked = await second.retrieve("send email", others, limit=len(others))
+        ranked = await second.retrieve(
+            CandidateRetrievalRequest(query="send email", candidates=others, limit=len(others))
+        )
         assert set(capability_ids(ranked)) <= set(capability_ids(others))
         await second.close()
 
@@ -522,7 +703,9 @@ class TestComponents:
         reranker = LengthReranker()
         retriever = loom(components=Components(reranker=reranker))
         candidates = [tool("s", "file_long", "File " * 10), tool("s", "file", "File")]
-        ranked = await retriever.retrieve("file", candidates, limit=2)
+        ranked = await retriever.retrieve(
+            CandidateRetrievalRequest(query="file", candidates=candidates, limit=2)
+        )
         assert capability_ids(ranked) == ["s:tool:file", "s:tool:file_long"]
         assert reranker.calls == 1
         await retriever.close()
@@ -538,9 +721,18 @@ class TestComponents:
     async def test_given_components_are_used_and_filtered(self) -> None:
         tokenizer = SimpleTokenizer()
         retriever = loom(components=Components(tokenizer=tokenizer))
-        ranked = await retriever.retrieve("email", catalog(), limit=3)
+        ranked = await retriever.retrieve(
+            CandidateRetrievalRequest(query="email", candidates=catalog(), limit=3)
+        )
         assert capability_ids(ranked) == ["s:tool:send_email"]
-        assert await retriever.retrieve("navigation", [tool("s", "navigate")], limit=1) == []
+        assert (
+            await retriever.retrieve(
+                CandidateRetrievalRequest(
+                    query="navigation", candidates=[tool("s", "navigate")], limit=1
+                )
+            )
+            == []
+        )
         await retriever.close()
         del retriever
         # Run SQLite's finalizers before this test's warning filter ends.

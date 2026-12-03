@@ -138,7 +138,8 @@ client span, named after the MCP method and its target, such
 as `tools/call search_docs`. Spans include the method, server ID, and tool name,
 prompt name, resource URI, or resource template; the values that expand a
 template are not recorded. Errors set the span status and record the exception,
-with the user information and query strings of URLs removed from its message and
+with the user information and query strings of URLs, and values labelled as
+credentials such as `Bearer` tokens, removed from its message and
 stack trace. The span covers every retry attempt and the other interceptors,
 including cache hits.
 

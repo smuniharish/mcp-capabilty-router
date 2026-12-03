@@ -30,7 +30,7 @@ result = await tool(arguments)  # runs through the runtime; a CallToolResult
 Frameworks that speak MCP connect to `runtime.as_mcp_server(GatewayConfig(...))`; see
 [gateway.md](gateway.md).
 
-## LangChain, LangGraph, Deep Agents (`langchain` extra)
+## LangChain and LangGraph (`langchain` extra)
 
 ```python
 from langchain.agents import create_agent
@@ -62,7 +62,6 @@ result = await agent.ainvoke({"messages": [{"role": "user", "content": question}
   after the routing middleware, with a checkpointer.
 - Put retries in the runtime, not in `ToolRetryMiddleware`, so that they are
   classified and counted by circuits.
-- Deep Agents: `create_deep_agent(model=model, middleware=[CapabilityRoutingMiddleware(CapabilityRoutingConfig(runtime=runtime))])`.
 - Multi-agent systems: scope each agent with `CapabilityRoutingConfig(runtime=runtime, server_id="crm")`,
   for example in a `langgraph_swarm.create_swarm` network. Use separate runtimes for
   separate trust boundaries.

@@ -7,14 +7,15 @@ from typing import TYPE_CHECKING
 import pytest
 
 from mcp_capability_router import (
+    CandidateRetrievalRequest,
     Capability,
     CapabilityRegistry,
     CapabilityRetriever,
-    CapabilityType,
     InMemoryRegistry,
     InMemoryResultCacheStore,
     LoomRetriever,
     MCPAdapter,
+    RegistryListRequest,
     ResultCacheStore,
 )
 from mcp_capability_router.testing import (
@@ -48,13 +49,13 @@ class MinimalRegistry(CapabilityRegistry):
     async def get(self, capability_id: str) -> Capability | None:
         return self.items.get(capability_id)
 
-    async def list(
-        self, *, server_id: str | None = None, type: CapabilityType | None = None
-    ) -> Sequence[Capability]:
+    async def list(self, request: RegistryListRequest | None = None) -> Sequence[Capability]:
+        request = request if request is not None else RegistryListRequest()
+        server_id, kind = request.server_id, request.type
         return [
             c
             for c in self.items.values()
-            if (server_id is None or c.server_id == server_id) and (type is None or c.type == type)
+            if (server_id is None or c.server_id == server_id) and (kind is None or c.type == kind)
         ]
 
 
@@ -109,9 +110,8 @@ class ForgetfulRegistry(MinimalRegistry):
 
 
 class Duplicating(CapabilityRetriever):
-    async def retrieve(
-        self, query: str, candidates: Sequence[Capability], *, limit: int
-    ) -> list[Capability]:
+    async def retrieve(self, request: CandidateRetrievalRequest) -> list[Capability]:
+        candidates = request.candidates
         return [candidates[0], candidates[0]]
 
 

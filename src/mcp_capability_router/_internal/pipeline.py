@@ -14,7 +14,7 @@ from fastmcp.telemetry import suppress_fastmcp_telemetry
 from purgatory import AsyncCircuitBreakerFactory
 from purgatory.domain.model import CLOSED, HALF_OPENED, OPENED, OpenedState
 
-from ..contracts import InterceptorLike, Operation, OperationContext
+from ..contracts import InterceptorLike, InterceptorRequest, Operation, OperationContext
 from ..errors import CircuitOpenError
 from ..models import HealthState, Tool
 from ..otel import OpenTelemetryInterceptor
@@ -234,7 +234,9 @@ class OperationPipeline:
     ) -> T:
         call: Callable[[], Awaitable[Any]] = functools.partial(self._guard, state, context, action)
         for interceptor in reversed(self._interceptors):
-            call = functools.partial(interceptor, context, call)
+            call = functools.partial(
+                interceptor, InterceptorRequest(context=context, call_next=call)
+            )
         return await call()
 
     async def _guard[T](

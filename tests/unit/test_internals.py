@@ -162,18 +162,19 @@ class TestMetrics:
 
         class Broken(MetricsSink):
             async def increment(self, *args: object) -> None:
-                raise RuntimeError("down")
+                raise RuntimeError("api_key=private")
 
             async def observe(self, *args: object) -> None:
-                raise RuntimeError("down")
+                raise RuntimeError("api_key=private")
 
         with caplog.at_level(logging.ERROR, logger="mcp_capability_router"):
             await increment(Broken(), "x", 1, {})
             await observe(Broken(), "y", 1.0, {})
         assert [record.getMessage() for record in caplog.records] == [
-            "Metrics sink failed to record x",
-            "Metrics sink failed to record y",
+            "Metrics sink failed to record x: api_key=[redacted]",
+            "Metrics sink failed to record y: api_key=[redacted]",
         ]
+        assert "private" not in caplog.text
 
     async def test_server_scoped_sink_adds_the_server(self) -> None:
         sink = InMemoryMetrics()
@@ -193,6 +194,12 @@ async def _current(handle: ServerHandle) -> FakeAdapter:
     async with handle.lease() as adapter:
         assert isinstance(adapter, FakeAdapter)
         return adapter
+
+
+async def _settled(handle: ServerHandle) -> None:
+    """Wait for the closes in progress, with no `close` call waiting for them."""
+    closes = [c.closing for c in handle._retired if c.closing is not None]
+    await asyncio.wait(closes)
 
 
 class TestServerHandle:
@@ -385,8 +392,11 @@ class TestServerHandle:
         with caplog.at_level(logging.WARNING, logger="mcp_capability_router"):
             await handle.reconnect()
         assert "Closing a retired adapter of server 's' failed" in caplog.text
-        with pytest.raises(RuntimeError, match="final"):
+        with pytest.raises(ExceptionGroup) as raised:
             await handle.close()
+        assert [str(error) for error in raised.value.exceptions] == ["final", "retired"]
+        await handle.close()
+        assert (first.closes, second.closes) == (1, 1)
 
     async def test_a_failed_reconnect_closes_the_unleased_adapter(self) -> None:
         adapters = _Adapters(fail_from=2)
@@ -573,6 +583,120 @@ class TestServerHandle:
         await handle.close()
         assert adapter.attempts == 1
 
+    async def test_a_close_failing_after_its_waiter_is_cancelled_is_reported_later(
+        self,
+    ) -> None:
+        adapter = _GatedClose(failure=RuntimeError("socket stuck"))
+        handle = ServerHandle("s", lambda: adapter)
+        await handle.connect()
+        first = asyncio.create_task(handle.close())
+        await adapter.started.wait()
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        adapter.release.set()
+        await _settled(handle)
+        assert handle._retired == set()
+        with pytest.raises(RuntimeError, match="socket stuck"):
+            await handle.close()
+        await handle.close()
+        assert (adapter.attempts, adapter.cleaned) == (1, 0)
+
+    async def test_concurrent_closes_all_report_the_shared_failure(self) -> None:
+        adapter = _GatedClose(failure=RuntimeError("socket stuck"))
+        handle = ServerHandle("s", lambda: adapter)
+        await handle.connect()
+        closes = [asyncio.create_task(handle.close()) for _ in range(3)]
+        await adapter.started.wait()
+        adapter.release.set()
+        outcomes = await asyncio.gather(*closes, return_exceptions=True)
+        assert [str(outcome) for outcome in outcomes] == ["socket stuck"] * 3
+        await handle.close()
+        assert adapter.attempts == 1
+
+    async def test_repeated_cancellations_neither_restart_nor_lose_the_close(self) -> None:
+        adapter = _GatedClose(failure=RuntimeError("socket stuck"))
+        handle = ServerHandle("s", lambda: adapter)
+        await handle.connect()
+        for _ in range(3):
+            waiter = asyncio.create_task(handle.close())
+            await adapter.started.wait()
+            waiter.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await waiter
+            assert not adapter.finished.is_set()
+        survivor = asyncio.create_task(handle.close())
+        adapter.release.set()
+        with pytest.raises(RuntimeError, match="socket stuck"):
+            await survivor
+        await handle.close()
+        assert adapter.attempts == 1
+
+    async def test_a_leased_adapter_failing_to_close_after_a_reconnect_is_reported(
+        self,
+    ) -> None:
+        old = _GatedClose(failure=RuntimeError("old adapter stuck"))
+        new = FakeAdapter()
+        handle = ServerHandle("s", iter([old, new]).__next__)
+        async with handle.lease():
+            await handle.reconnect()
+            assert not old.started.is_set()
+            old.release.set()
+        assert old.finished.is_set()
+        with pytest.raises(RuntimeError, match="old adapter stuck"):
+            await handle.close()
+        assert (old.attempts, new.closes) == (1, 1)
+
+    async def test_a_cancelled_close_under_a_lease_reports_the_failure_later(self) -> None:
+        adapter = _GatedClose(failure=RuntimeError("socket stuck"))
+        handle = ServerHandle("s", lambda: adapter)
+        retired: list[asyncio.Event] = []
+        leased = asyncio.Event()
+        release = asyncio.Event()
+
+        async def operation() -> None:
+            async with handle.observe() as (_, event):
+                retired.append(event)
+                leased.set()
+                await release.wait()
+
+        running = asyncio.create_task(operation())
+        await leased.wait()
+        closing = asyncio.create_task(handle.close())
+        await retired[0].wait()
+        assert not adapter.started.is_set()
+        closing.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await closing
+        # Cancelling the wait starts the close under the operation.
+        await adapter.started.wait()
+        adapter.release.set()
+        await _settled(handle)
+        release.set()
+        await running
+        with pytest.raises(RuntimeError, match="socket stuck"):
+            await handle.close()
+        assert adapter.attempts == 1
+
+    async def test_mixed_close_outcomes_report_every_failure_once(self) -> None:
+        adapters = [
+            _GatedClose(),
+            _GatedClose(failure=RuntimeError("second")),
+            _GatedClose(),
+            _GatedClose(failure=RuntimeError("fourth")),
+        ]
+        for adapter in adapters:
+            adapter.release.set()
+        handle = ServerHandle("s", iter(adapters).__next__)
+        await handle.connect()
+        for _ in range(3):
+            await handle.reconnect()
+        with pytest.raises(ExceptionGroup) as raised:
+            await handle.close()
+        assert sorted(str(error) for error in raised.value.exceptions) == ["fourth", "second"]
+        await handle.close()
+        assert [(a.attempts, a.cleaned) for a in adapters] == [(1, 1), (1, 0), (1, 1), (1, 0)]
+
     async def test_a_close_cancelled_from_outside_starts_again(self) -> None:
         adapter = _GatedClose()
         handle = ServerHandle("s", lambda: adapter)
@@ -675,15 +799,19 @@ class _GatedClose(FakeAdapter):
         self.started = asyncio.Event()
         self.restarted = asyncio.Event()
         self.release = asyncio.Event()
+        self.finished = asyncio.Event()
 
     async def close(self) -> None:
         self.attempts += 1
         self.started.set()
         self.restarted.set()
-        await self.release.wait()
-        if self.failure is not None:
-            raise self.failure
-        self.cleaned += 1
+        try:
+            await self.release.wait()
+            if self.failure is not None:
+                raise self.failure
+            self.cleaned += 1
+        finally:
+            self.finished.set()
 
 
 class _Adapters:

@@ -3,8 +3,8 @@ name: mcp-capability-router
 description: >-
   Use this skill when integrating, configuring, testing, or troubleshooting
   mcp-capability-router in async Python applications or any agent framework
-  (LangChain, LangGraph, Deep Agents, the OpenAI SDK, or any MCP client through
-  the gateway); routing relevant MCP tools per turn; serving the router as an
+  (LangChain, LangGraph, the OpenAI SDK, or any MCP client through the gateway);
+  routing relevant MCP tools per turn; serving the router as an
   MCP server; selecting refresh policies, RetrievalLoom retrieval, caching, resilience,
   OpenTelemetry, or tenant isolation. Do not use it to build MCP servers,
   implement custom extension backends (use mcp-capability-router-extend), or

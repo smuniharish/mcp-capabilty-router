@@ -26,6 +26,7 @@ from mcp_capability_router import (
     MCPRuntime,
     RefreshPolicy,
     RegisterServerRequest,
+    RegistryListRequest,
     ResiliencePolicy,
     RetrieveRequest,
     RuntimeConfig,
@@ -47,7 +48,7 @@ async def main(browser: str) -> None:
                     server_id="browser", target=server, refresh=RefreshPolicy(on_register=True)
                 )
             )
-            tools = await runtime.registry.list(type=CapabilityType.TOOL)
+            tools = await runtime.registry.list(RegistryListRequest(type=CapabilityType.TOOL))
             print(f"discovered {len(tools)} tools")
             for request in ("navigate to a URL", "take a screenshot of the page"):
                 [match] = await runtime.retrieve(

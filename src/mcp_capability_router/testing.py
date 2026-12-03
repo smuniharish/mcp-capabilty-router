@@ -28,6 +28,8 @@ from typing import TYPE_CHECKING, Any
 
 from mcp import types
 
+from mcp_capability_router import CacheSetRequest, CandidateRetrievalRequest, RegistryListRequest
+
 from ._internal.ids import make_id
 from .contracts import CapabilityRegistry, CapabilityRetriever, MCPAdapter
 from .interceptors import ResultCacheStore
@@ -275,18 +277,22 @@ class CapabilityRegistryContract(_Contract, ABC):
                 everything == {c.capability_id for c in [*first, *second]},
                 f"list returned {sorted(everything)}",
             )
-            of_first = {c.capability_id for c in await registry.list(server_id="first")}
+            of_first = {
+                c.capability_id for c in await registry.list(RegistryListRequest(server_id="first"))
+            }
             _check(
                 of_first == {c.capability_id for c in first},
                 f"list(server_id=...) returned {sorted(of_first)}",
             )
-            tools = await registry.list(type=CapabilityType.TOOL)
+            tools = await registry.list(RegistryListRequest(type=CapabilityType.TOOL))
             _check(
                 {c.capability_id for c in tools}
                 == {first[0].capability_id, second[0].capability_id},
                 f"list(type=TOOL) returned {tools!r}",
             )
-            narrow = await registry.list(server_id="second", type=CapabilityType.PROMPT)
+            narrow = await registry.list(
+                RegistryListRequest(server_id="second", type=CapabilityType.PROMPT)
+            )
             _check(
                 list(narrow) == [c for c in second if c.type is CapabilityType.PROMPT],
                 f"list(server_id, type) returned {narrow!r}",
@@ -343,7 +349,11 @@ class CapabilityRetrieverContract(_Contract, ABC):
         async def scenario(retriever: CapabilityRetriever) -> None:
             candidates = sample_capabilities("first") + sample_capabilities("second")
             for limit in (1, 2, len(candidates) + 5):
-                results = await retriever.retrieve("search tickets", candidates, limit=limit)
+                results = await retriever.retrieve(
+                    CandidateRetrievalRequest(
+                        query="search tickets", candidates=candidates, limit=limit
+                    )
+                )
                 ids = [c.capability_id for c in results]
                 _check(len(ids) <= limit, f"returned {len(ids)} results for limit {limit}")
                 _check(len(set(ids)) == len(ids), f"returned duplicates: {ids}")
@@ -358,7 +368,9 @@ class CapabilityRetrieverContract(_Contract, ABC):
         """Without candidates, the result is empty."""
 
         async def scenario(retriever: CapabilityRetriever) -> None:
-            results = await retriever.retrieve("search tickets", [], limit=5)
+            results = await retriever.retrieve(
+                CandidateRetrievalRequest(query="search tickets", candidates=[], limit=5)
+            )
             _check(results == [], f"returned {results!r} without candidates")
 
         self._run(scenario)
@@ -389,7 +401,7 @@ class ResultCacheStoreContract(_Contract, ABC):
         """A stored value is returned until it expires; unknown keys return `None`."""
 
         async def scenario(store: ResultCacheStore) -> None:
-            await store.set("server:key", {"value": 1}, 60.0)
+            await store.set(CacheSetRequest(key="server:key", value={"value": 1}, ttl=60.0))
             _check(await store.get("server:key") == {"value": 1}, "get lost the value")
             _check(await store.get("server:missing") is None, "get invented a value")
 
@@ -399,7 +411,7 @@ class ResultCacheStoreContract(_Contract, ABC):
         """A value is not returned after its TTL."""
 
         async def scenario(store: ResultCacheStore) -> None:
-            await store.set("server:key", "value", 0.05)
+            await store.set(CacheSetRequest(key="server:key", value="value", ttl=0.05))
             await asyncio.sleep(0.2)
             _check(await store.get("server:key") is None, "get returned an expired value")
 
@@ -409,8 +421,8 @@ class ResultCacheStoreContract(_Contract, ABC):
         """`clear` removes the keys with the prefix, or every key without one."""
 
         async def scenario(store: ResultCacheStore) -> None:
-            await store.set("first:a", 1, 60.0)
-            await store.set("second:a", 2, 60.0)
+            await store.set(CacheSetRequest(key="first:a", value=1, ttl=60.0))
+            await store.set(CacheSetRequest(key="second:a", value=2, ttl=60.0))
             await store.clear("first:")
             _check(await store.get("first:a") is None, "clear(prefix) kept a key")
             _check(await store.get("second:a") == 2, "clear(prefix) removed another key")

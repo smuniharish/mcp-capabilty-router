@@ -10,20 +10,18 @@ import asyncio
 import functools
 import statistics
 import time
-from typing import TYPE_CHECKING, Any
 
 from mcp import types
 
 from mcp_capability_router import (
+    AdapterPromptRequest,
+    AdapterToolRequest,
     ExecuteRequest,
     MCPAdapter,
     MCPRuntime,
     RefreshServersRequest,
     RegisterServerRequest,
 )
-
-if TYPE_CHECKING:
-    from collections.abc import Mapping
 
 
 class CatalogAdapter(MCPAdapter):
@@ -54,14 +52,14 @@ class CatalogAdapter(MCPAdapter):
     async def list_prompts(self) -> list[types.Prompt]:
         return []
 
-    async def call_tool(self, name: str, arguments: Mapping[str, Any]) -> str:
-        return name
+    async def call_tool(self, request: AdapterToolRequest) -> str:
+        return request.name
 
     async def read_resource(self, uri: str) -> str:
         return uri
 
-    async def get_prompt(self, name: str, arguments: Mapping[str, str]) -> str:
-        return name
+    async def get_prompt(self, request: AdapterPromptRequest) -> str:
+        return request.name
 
 
 async def main() -> None:

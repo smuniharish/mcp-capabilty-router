@@ -35,10 +35,10 @@ from refresh_engine import (
 from mcp_capability_router import (
     Capability,
     CapabilityRegistry,
-    CapabilityType,
     MCPRuntime,
     RefreshPolicy,
     RegisterServerRequest,
+    RegistryListRequest,
     RetrieveRequest,
     RuntimeConfig,
     ServerRequest,
@@ -51,7 +51,8 @@ CREATE TABLE IF NOT EXISTS mcp_capabilities (
     type TEXT NOT NULL,
     document JSONB NOT NULL
 );
-CREATE INDEX IF NOT EXISTS mcp_capabilities_server ON mcp_capabilities (server_id);
+CREATE INDEX IF NOT EXISTS mcp_capabilities_server_type ON mcp_capabilities (server_id, type);
+CREATE INDEX IF NOT EXISTS mcp_capabilities_type ON mcp_capabilities (type);
 CREATE TABLE IF NOT EXISTS mcp_refresh_state (
     server_id TEXT NOT NULL,
     resource_id TEXT NOT NULL,
@@ -60,6 +61,16 @@ CREATE TABLE IF NOT EXISTS mcp_refresh_state (
     PRIMARY KEY (server_id, resource_id)
 );
 """
+
+# One statement per combination of `list` filters, each answered by an index.
+LIST_STATEMENTS = {
+    (False, False): "SELECT document FROM mcp_capabilities ORDER BY id",
+    (True, False): "SELECT document FROM mcp_capabilities WHERE server_id = $1 ORDER BY id",
+    (False, True): "SELECT document FROM mcp_capabilities WHERE type = $1 ORDER BY id",
+    (True, True): (
+        "SELECT document FROM mcp_capabilities WHERE server_id = $1 AND type = $2 ORDER BY id"
+    ),
+}
 
 
 class PostgresRegistry(CapabilityRegistry):
@@ -104,15 +115,13 @@ class PostgresRegistry(CapabilityRegistry):
         )
         return {row["id"]: capability_from_json(row["document"]) for row in rows}
 
-    async def list(
-        self, *, server_id: str | None = None, type: CapabilityType | None = None
-    ) -> Sequence[Capability]:
+    async def list(self, request: RegistryListRequest | None = None) -> Sequence[Capability]:
+        """List with a statement for the filters given, so that PostgreSQL uses an index."""
+        request = request if request is not None else RegistryListRequest()
+        server_id, kind = request.server_id, request.type
+        given = [value for value in (server_id, kind) if value is not None]
         rows = await self._pool.fetch(
-            "SELECT document FROM mcp_capabilities"
-            " WHERE ($1::text IS NULL OR server_id = $1)"
-            " AND ($2::text IS NULL OR type = $2) ORDER BY id",
-            server_id,
-            None if type is None else str(type),
+            LIST_STATEMENTS[server_id is not None, kind is not None], *map(str, given)
         )
         return [capability_from_json(row["document"]) for row in rows]
 

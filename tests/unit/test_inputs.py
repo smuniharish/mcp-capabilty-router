@@ -8,9 +8,14 @@ from pydantic import ValidationError
 from refresh_engine import RefreshMode, TagSelector
 
 from mcp_capability_router import (
-    CallNext,
+    AdapterPromptRequest,
+    AdapterToolRequest,
+    CacheSetRequest,
+    CandidateRetrievalRequest,
     FastMCPConfig,
     Interceptor,
+    InterceptorRequest,
+    Operation,
     OperationContext,
     PromptRequest,
     RefreshServersRequest,
@@ -117,14 +122,33 @@ def test_prompt_arguments_must_be_strings() -> None:
         PromptRequest(capability_id="s:prompt:p", arguments=arguments)
 
 
+def test_extension_requests_hide_sensitive_values_in_repr() -> None:
+    secret = "sensitive-value"
+    context = OperationContext(
+        server_id="s", operation=Operation.CALL_TOOL, arguments={"secret": secret}
+    )
+
+    async def next_call() -> None:
+        pass
+
+    requests = (
+        AdapterToolRequest(name="t", arguments={"secret": secret}),
+        AdapterPromptRequest(name="p", arguments={"secret": secret}),
+        CacheSetRequest(key="s:key", value=secret, ttl=60),
+        CandidateRetrievalRequest(query=secret, candidates=[], limit=1),
+        InterceptorRequest(context=context, call_next=next_call),
+    )
+    assert all(secret not in repr(request) for request in requests)
+
+
 class TestRuntimeConfig:
     def test_accepts_interceptor_instances_and_async_functions(self) -> None:
         class Passthrough(Interceptor):
-            async def __call__(self, context: OperationContext, call_next: CallNext, /) -> Any:
-                return await call_next()
+            async def __call__(self, request: InterceptorRequest, /) -> Any:
+                return await request.call_next()
 
-        async def audit(context: OperationContext, call_next: CallNext) -> Any:
-            return await call_next()
+        async def audit(request: InterceptorRequest) -> Any:
+            return await request.call_next()
 
         instance = Passthrough()
         assert RuntimeConfig(interceptors=(instance, audit)).interceptors == (instance, audit)

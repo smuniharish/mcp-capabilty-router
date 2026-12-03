@@ -33,6 +33,7 @@ from mcp_capability_router import (
     MCPRuntime,
     RefreshPolicy,
     RegisterServerRequest,
+    RegistryListRequest,
     ResiliencePolicy,
     ResourceTemplateRequest,
     RetrieveRequest,
@@ -79,7 +80,9 @@ async def main() -> None:
             )
         for server_id in servers:
             counts = {
-                kind: len(await runtime.registry.list(server_id=server_id, type=kind))
+                kind: len(
+                    await runtime.registry.list(RegistryListRequest(server_id=server_id, type=kind))
+                )
                 for kind in CapabilityType
             }
             print(server_id, ", ".join(f"{count} {kind}" for kind, count in counts.items()))

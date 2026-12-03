@@ -7,12 +7,12 @@ only ever see the handful of tools that retrieval returns.
 
 import asyncio
 import functools
-from collections.abc import Mapping
-from typing import Any
 
 from mcp import types
 
 from mcp_capability_router import (
+    AdapterPromptRequest,
+    AdapterToolRequest,
     CapabilityType,
     ExecuteRequest,
     MCPAdapter,
@@ -56,14 +56,14 @@ class GeneratedServer(MCPAdapter):
     async def list_prompts(self) -> list[types.Prompt]:
         return []
 
-    async def call_tool(self, name: str, arguments: Mapping[str, Any]) -> str:
-        return f"{name} done"
+    async def call_tool(self, request: AdapterToolRequest) -> str:
+        return f"{request.name} done"
 
     async def read_resource(self, uri: str) -> str:
         return uri
 
-    async def get_prompt(self, name: str, arguments: Mapping[str, str]) -> str:
-        return name
+    async def get_prompt(self, request: AdapterPromptRequest) -> str:
+        return request.name
 
 
 async def main() -> None:

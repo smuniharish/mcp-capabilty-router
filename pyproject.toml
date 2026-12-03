@@ -95,7 +95,6 @@ docs = [
 ]
 examples = [
   "asyncpg>=0.32.0,<1",
-  "deepagents>=0.7.44,<1",
   "langchain-openai>=1.8.5,<2",
   "langgraph>=1.2.25,<2",
   "langgraph-swarm>=0.1.0,<1",
@@ -114,9 +113,6 @@ models = ["sentence-transformers>=6.3.0,<7", "torch>=2.15.0,<3"]
 
 [tool.uv]
 default-groups = ["dev"]
-# google-genai, pulled in by the deepagents example, caps tenacity below the 9.2 line that
-# refresh-engine requires. The override only applies to this project's development lock.
-override-dependencies = ["tenacity>=9.2.1,<10"]
 
 # The `models` group runs local models on the CPU; the default Linux wheels bundle CUDA.
 [tool.uv.sources]

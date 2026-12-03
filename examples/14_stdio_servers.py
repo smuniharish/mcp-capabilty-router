@@ -22,6 +22,7 @@ from mcp_capability_router import (
     MCPRuntime,
     RefreshPolicy,
     RegisterServerRequest,
+    RegistryListRequest,
     ResiliencePolicy,
     RetrieveRequest,
     RuntimeConfig,
@@ -40,7 +41,7 @@ async def main() -> None:
                     server_id="filesystem", target=server, refresh=RefreshPolicy(on_register=True)
                 )
             )
-            tools = await runtime.registry.list(type=CapabilityType.TOOL)
+            tools = await runtime.registry.list(RegistryListRequest(type=CapabilityType.TOOL))
             print(f"discovered {len(tools)} tools")
             [match] = await runtime.retrieve(
                 RetrieveRequest(query="read the text of a file", type=CapabilityType.TOOL, limit=1)

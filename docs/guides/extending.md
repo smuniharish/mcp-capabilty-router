@@ -34,7 +34,7 @@ refresh a given server in a shared registry.
 ## Retrievers
 
 Subclass `CapabilityRetriever` and implement
-`async retrieve(query, candidates, *, limit)`. Return no more than `limit` records,
+`async retrieve(request: CandidateRetrievalRequest)`. Return no more than `request.limit` records,
 best first, and only records from the supplied candidates. Candidates are already
 filtered by server, type, predicate, and health.
 
@@ -78,7 +78,7 @@ Raise the router's classified exceptions so retry and circuit policies work.
 
 ## Interceptors
 
-An interceptor receives an `OperationContext` and `call_next`, returning the result
+An interceptor receives an `InterceptorRequest` containing the context and `call_next`, returning the result
 or raising an exception. It runs once around the whole operation, outside retries
 and circuit breaking but inside concurrency limits.
 
@@ -88,10 +88,9 @@ import time
 from typing import Any
 
 from mcp_capability_router import (
-    CallNext,
     Interceptor,
+    InterceptorRequest,
     MCPRuntime,
-    OperationContext,
     RuntimeConfig,
 )
 
@@ -99,10 +98,11 @@ audit_log = logging.getLogger("audit")
 
 
 class Audit(Interceptor):
-    async def __call__(self, context: OperationContext, call_next: CallNext, /) -> Any:
+    async def __call__(self, request: InterceptorRequest, /) -> Any:
+        context = request.context
         started = time.perf_counter()
         try:
-            return await call_next()
+            return await request.call_next()
         finally:
             audit_log.info(
                 "%s on %s took %.3fs",

@@ -14,7 +14,16 @@ if TYPE_CHECKING:
     from .runtime import MCPRuntime
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RoutedToolConfig:
+    """The name, metadata, and runtime of a routed tool."""
+
+    name: str
+    capability: Tool
+    runtime: MCPRuntime = field(repr=False, compare=False)
+
+
+@dataclass(frozen=True, slots=True, init=False)
 class RoutedTool:
     """A tool that an agent framework can show to a model and call.
 
@@ -40,6 +49,12 @@ class RoutedTool:
     """The routed tool's metadata."""
     runtime: MCPRuntime = field(repr=False, compare=False)
     """The runtime that calls the tool."""
+
+    def __init__(self, config: RoutedToolConfig) -> None:
+        """Create a routed tool from its configuration."""
+        object.__setattr__(self, "name", config.name)
+        object.__setattr__(self, "capability", config.capability)
+        object.__setattr__(self, "runtime", config.runtime)
 
     @property
     def capability_id(self) -> str:

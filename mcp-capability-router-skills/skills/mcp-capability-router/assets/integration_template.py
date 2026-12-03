@@ -32,9 +32,9 @@ from tenacity import (
 from mcp_capability_router import (
     AuthorizationError,
     ExecuteRequest,
+    InterceptorRequest,
     MCPRuntime,
     Operation,
-    OperationContext,
     RefreshPolicy,
     RegisterServerRequest,
     ResiliencePolicy,
@@ -46,7 +46,7 @@ from mcp_capability_router import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Awaitable, Callable
+    from collections.abc import AsyncGenerator
 
     from langchain_core.language_models import BaseChatModel
 
@@ -79,13 +79,12 @@ def demo_server() -> FastMCP:
     return server
 
 
-async def enforce_write_policy(
-    context: OperationContext, call_next: Callable[[], Awaitable[Any]]
-) -> Any:
+async def enforce_write_policy(request: InterceptorRequest) -> Any:
     """Reject tool calls that may change data, unless they are allowed.
 
     Adapt: replace with the policy of the application.
     """
+    context = request.context
     capability = context.capability
     if (
         context.operation is Operation.CALL_TOOL
@@ -95,7 +94,7 @@ async def enforce_write_policy(
     ):
         msg = f"{capability.capability_id} may change data and is not allowed"
         raise AuthorizationError(msg)
-    return await call_next()
+    return await request.call_next()
 
 
 @asynccontextmanager

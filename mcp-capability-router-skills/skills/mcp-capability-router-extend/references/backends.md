@@ -3,11 +3,11 @@
 | Contract | Required async methods |
 | --- | --- |
 | `CapabilityRegistry` | `upsert_many`, `remove`, `remove_server`, `get`, `list` |
-| `CapabilityRetriever` | `retrieve(query, candidates, *, limit)` |
+| `CapabilityRetriever` | `retrieve(CandidateRetrievalRequest(...))` |
 | `Embedder` | `embed_documents(texts)`, `embed_query(text)` |
 | `MCPAdapter` | `connect`, `close`, three list methods, `call_tool`, `read_resource`, `get_prompt` |
-| `Interceptor` | `__call__(context, call_next, /)` |
-| `ResultCacheStore` | `get`, `set(key, value, ttl)`, `clear(prefix="")` |
+| `Interceptor` | `__call__(InterceptorRequest(...))` |
+| `ResultCacheStore` | `get`, `set(CacheSetRequest(...))`, `clear(prefix="")` |
 | refresh-engine `StateStore` | `load_all`, `transaction` |
 | refresh-engine `StateTransaction` | `apply_changes(puts, deletes, /)` |
 | refresh-engine `FingerprintStrategy` | `fingerprint(snapshot, /)` |

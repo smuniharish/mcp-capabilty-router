@@ -17,7 +17,6 @@ Requires the `otel` extra: `pip install "mcp-capability-router[otel]"`.
 import asyncio
 import contextvars
 from collections import Counter
-from collections.abc import Mapping
 from typing import Any
 
 from common import billing_server, crm_server, docs_server
@@ -29,7 +28,7 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from tenacity import AsyncRetrying, retry_if_exception, stop_after_attempt, wait_none
 
 from mcp_capability_router import (
-    CallNext,
+    AdapterToolRequest,
     CapabilityRequest,
     CapabilityType,
     ExecuteRequest,
@@ -37,10 +36,11 @@ from mcp_capability_router import (
     FastMCPConfig,
     GatewayConfig,
     InMemoryResultCacheStore,
+    InMemoryResultCacheStoreConfig,
     Interceptor,
+    InterceptorRequest,
     MCPRuntime,
     OpenTelemetryConfig,
-    OperationContext,
     RefreshPolicy,
     RegisterServerRequest,
     ResiliencePolicy,
@@ -64,12 +64,12 @@ class OverloadedOnce(FastMCPAdapter):
         super().__init__(FastMCPConfig(target=crm_server()))
         self.failures = 1
 
-    async def call_tool(self, name: str, arguments: Mapping[str, Any]) -> Any:
+    async def call_tool(self, request: AdapterToolRequest) -> Any:
         if self.failures:
             self.failures -= 1
             msg = "server overloaded"
             raise ServerUnavailableError(msg)
-        return await super().call_tool(name, arguments)
+        return await super().call_tool(request)
 
 
 class ApprovalRequiredError(Exception):
@@ -79,12 +79,12 @@ class ApprovalRequiredError(Exception):
 class Approval(Interceptor):
     """Refuses destructive tools unless the caller approved the call."""
 
-    async def __call__(self, context: OperationContext, call_next: CallNext, /) -> Any:
-        tool = context.capability
+    async def __call__(self, request: InterceptorRequest, /) -> Any:
+        tool = request.context.capability
         if isinstance(tool, Tool) and tool.destructive and not approved.get():
             msg = f"{tool.capability_id} needs approval"
             raise ApprovalRequiredError(msg)
-        return await call_next()
+        return await request.call_next()
 
 
 async def main() -> None:
@@ -92,7 +92,7 @@ async def main() -> None:
     tracer_provider = TracerProvider()
     tracer_provider.add_span_processor(SimpleSpanProcessor(spans))
 
-    store = InMemoryResultCacheStore(max_entries=1_000)
+    store = InMemoryResultCacheStore(InMemoryResultCacheStoreConfig(max_entries=1_000))
     cache = ToolResultCache(
         ToolResultCacheConfig(ttl=60, store=store, partition=lambda _: tenant.get())
     )

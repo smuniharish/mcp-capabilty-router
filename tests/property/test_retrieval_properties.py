@@ -9,7 +9,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from mcp_capability_router import LoomRetriever, Tool
+from mcp_capability_router import CandidateRetrievalRequest, LoomRetriever, Tool
 from mcp_capability_router.retrieval import _words
 
 if TYPE_CHECKING:
@@ -44,7 +44,11 @@ def catalogs(draw: st.DrawFn) -> list[Tool]:
 
 
 def retrieve(query: str, candidates: list[Tool], limit: int) -> list[str]:
-    ranked = RUNNER.run(RETRIEVER.retrieve(query, candidates, limit=limit))
+    ranked = RUNNER.run(
+        RETRIEVER.retrieve(
+            CandidateRetrievalRequest(query=query, candidates=candidates, limit=limit)
+        )
+    )
     return [capability.capability_id for capability in ranked]
 
 

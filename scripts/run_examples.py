@@ -26,7 +26,6 @@ OUTPUT = EXAMPLES / "output"
 REQUIRES = {
     "08_semantic_retrieval.py": "MCP_ROUTER_EXAMPLE_EMBEDDINGS",
     "10_agent_middleware.py": "MCP_ROUTER_EXAMPLE_MODEL",
-    "11_deep_agent.py": "MCP_ROUTER_EXAMPLE_MODEL",
     "12_agent_swarm.py": "MCP_ROUTER_EXAMPLE_MODEL",
     "13_postgres_registry.py": "MCP_ROUTER_EXAMPLE_POSTGRES_DSN",
     "14_stdio_servers.py": "MCP_ROUTER_EXAMPLE_NODE",
@@ -40,7 +39,6 @@ REQUIRES = {
 VARIABLE_OUTPUT = {
     "08_semantic_retrieval.py",
     "10_agent_middleware.py",
-    "11_deep_agent.py",
     "12_agent_swarm.py",
     "14_stdio_servers.py",
     "18_durable_index.py",

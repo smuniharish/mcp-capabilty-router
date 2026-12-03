@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 
 from ..contracts import AdapterFactory, MCPAdapter
 from ..errors import ConfigurationError, ServerNotFoundError
+from .translation import redact_secrets
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
@@ -56,10 +57,11 @@ class ServerHandle:
     Each retired adapter is closed by one task of the handle, which every caller
     that waits for the close shares; a cancelled caller does not cancel it, so a
     close is never abandoned halfway. The adapter counts as closed only when its
-    `close` returns. A close that raises is logged, reported to the callers of
-    `close`, and not retried, since the adapter's state is then unknown; a close
-    task cancelled from outside, as by the event loop's shutdown, starts again on
-    the next `close`.
+    `close` returns. A close that raises is logged and not retried, since the
+    adapter's state is then unknown. Its error is kept until a call of `close`
+    reports it, so that it is not lost when the caller that waited for it was
+    cancelled, or when it closed after a reconnection. A close task cancelled from
+    outside, as by the event loop's shutdown, starts again on the next `close`.
     """
 
     def __init__(self, server_id: str, factory: AdapterFactory) -> None:
@@ -68,6 +70,8 @@ class ServerHandle:
         self._factory = factory
         self._current: _Connection | None = None
         self._retired: set[_Connection] = set()
+        # Failed closes that no call of `close` has reported yet, in failure order.
+        self._unreported: list[asyncio.Task[None]] = []
         self._connecting: asyncio.Task[None] | None = None
         self._replacement: asyncio.Task[None] | None = None
         # Set, and replaced, whenever an adapter connects or the handle closes.
@@ -176,8 +180,11 @@ class ServerHandle:
         again waits for the adapters still closing, without closing any twice.
 
         Raises:
-            BaseException: The first error raised by the close of an adapter that
-                this call waited for.
+            Exception: The error of a failed adapter close: one that this call
+                waited for, or one that no earlier call reported, such as the
+                close of an adapter replaced by `reconnect`. Concurrent calls each
+                raise the errors of the closes they waited for. With several
+                errors, a `BaseExceptionGroup` holds them all.
         """
         if not self._closed:
             self._closed = True
@@ -199,9 +206,15 @@ class ServerHandle:
             for connection in self._retired:
                 connection.idle.set()
             raise
-        for close in waited:
-            if not close.cancelled() and (error := close.exception()) is not None:
-                raise error
+        reported = (*waited, *self._unreported)
+        self._unreported.clear()
+        failed = dict.fromkeys(c for c in reported if not c.cancelled() and c.exception())
+        errors = [error for close in failed if (error := close.exception()) is not None]
+        if len(errors) == 1:
+            raise errors[0]
+        if errors:
+            msg = f"errors while closing server {self.server_id!r}"
+            raise BaseExceptionGroup(msg, errors)
 
     def _ensure_open(self) -> None:
         if self._closed:
@@ -293,8 +306,11 @@ class ServerHandle:
             return
         self._retired.discard(connection)
         if (error := task.exception()) is not None:
+            self._unreported.append(task)
             logger.warning(
-                "Closing a retired adapter of server %r failed", self.server_id, exc_info=error
+                "Closing a retired adapter of server %r failed: %s",
+                self.server_id,
+                redact_secrets(str(error)),
             )
 
     async def _open(self) -> MCPAdapter:
@@ -311,11 +327,11 @@ class ServerHandle:
         except BaseException:
             try:
                 await adapter.close()
-            except Exception:
+            except Exception as error:
                 logger.warning(
-                    "Closing the adapter of server %r after its connection failed also failed",
+                    "Closing the adapter of server %r after its connection failed also failed: %s",
                     self.server_id,
-                    exc_info=True,
+                    redact_secrets(str(error)),
                 )
             raise
         return adapter

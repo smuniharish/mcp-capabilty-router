@@ -7,6 +7,8 @@ from typing import TYPE_CHECKING
 
 from refresh_engine import MetricsSink
 
+from .translation import redact_secrets
+
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
@@ -26,8 +28,8 @@ async def increment(
         return
     try:
         await sink.increment(name, value, attributes)
-    except Exception:
-        logger.exception("Metrics sink failed to record %s", name)
+    except Exception as error:
+        logger.error("Metrics sink failed to record %s: %s", name, redact_secrets(str(error)))
 
 
 async def observe(
@@ -38,8 +40,8 @@ async def observe(
         return
     try:
         await sink.observe(name, value, attributes)
-    except Exception:
-        logger.exception("Metrics sink failed to record %s", name)
+    except Exception as error:
+        logger.error("Metrics sink failed to record %s: %s", name, redact_secrets(str(error)))
 
 
 class ServerScopedSink(MetricsSink):

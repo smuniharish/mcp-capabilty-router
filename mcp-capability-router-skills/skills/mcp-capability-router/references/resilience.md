@@ -74,14 +74,14 @@ returns whether to retry. A `RefreshError` is categorized by its cause.
 ## Interceptors
 
 ```python
-async def audit(context: OperationContext, call_next: Callable[[], Awaitable[Any]]) -> Any:
+async def audit(request: InterceptorRequest) -> Any:
     try:
-        return await call_next()
+        return await request.call_next()
     finally:
-        log.info("%s on %s", context.operation, context.server_id)
+        log.info("%s on %s", request.context.operation, request.context.server_id)
 ```
 
-Interceptors must return `await call_next()` or raise. Raise `AuthorizationError` to
+Interceptors must return `await request.call_next()` or raise. Raise `AuthorizationError` to
 reject an operation without retries or circuit impact. Use one `AsyncLimiter` per
 server policy to rate-limit each attempt separately. A per-server policy, given as
 `RegisterServerRequest(resilience=...)`, replaces the default; derive it with

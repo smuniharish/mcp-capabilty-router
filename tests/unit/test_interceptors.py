@@ -11,8 +11,11 @@ from pydantic import ValidationError
 
 import mcp_capability_router.interceptors as interceptors
 from mcp_capability_router import (
+    CacheSetRequest,
     ExecuteRequest,
     InMemoryResultCacheStore,
+    InMemoryResultCacheStoreConfig,
+    InterceptorRequest,
     MCPRuntime,
     Operation,
     OperationContext,
@@ -55,7 +58,7 @@ class TestInMemoryResultCacheStore:
     @pytest.mark.parametrize("value", [0, -1, True, 1.5, "2"])
     def test_rejects_invalid_sizes(self, value: Any) -> None:
         with pytest.raises(ValidationError):
-            InMemoryResultCacheStore(max_entries=value)
+            InMemoryResultCacheStore(InMemoryResultCacheStoreConfig(max_entries=value))
 
     async def test_evicts_least_recently_used_and_expired_entries(
         self, monkeypatch: pytest.MonkeyPatch
@@ -66,15 +69,15 @@ class TestInMemoryResultCacheStore:
             return now
 
         monkeypatch.setattr(interceptors, "time", SimpleNamespace(monotonic=monotonic))
-        store = InMemoryResultCacheStore(max_entries=2)
-        await store.set("a", 1, 60)
-        await store.set("b", 2, 60)
+        store = InMemoryResultCacheStore(InMemoryResultCacheStoreConfig(max_entries=2))
+        await store.set(CacheSetRequest(key="a", value=1, ttl=60))
+        await store.set(CacheSetRequest(key="b", value=2, ttl=60))
         assert await store.get("a") == 1
-        await store.set("c", 3, 60)
+        await store.set(CacheSetRequest(key="c", value=3, ttl=60))
         assert len(store) == 2
         assert await store.get("b") is None
         assert await store.get("a") == 1
-        await store.set("d", 4, 0.001)
+        await store.set(CacheSetRequest(key="d", value=4, ttl=0.001))
         assert await store.get("d") == 4
         now += 0.002
         assert await store.get("d") is None
@@ -83,7 +86,7 @@ class TestInMemoryResultCacheStore:
     async def test_clears_by_prefix(self) -> None:
         store = InMemoryResultCacheStore()
         for key in ("crm:1", "crm:2", "billing:1"):
-            await store.set(key, key, 60)
+            await store.set(CacheSetRequest(key=key, value=key, ttl=60))
         await store.clear("crm:")
         assert [await store.get(key) for key in ("crm:1", "billing:1")] == [None, "billing:1"]
         await store.clear()
@@ -110,7 +113,7 @@ class TestToolResultCache:
             ToolResultCacheConfig(**options)
 
     def test_exposes_its_configuration(self) -> None:
-        store = InMemoryResultCacheStore(max_entries=4)
+        store = InMemoryResultCacheStore(InMemoryResultCacheStoreConfig(max_entries=4))
         config = ToolResultCacheConfig(ttl=30, store=store)
         cache = ToolResultCache(config)
         assert (cache.config, cache.store) == (config, store)
@@ -119,10 +122,10 @@ class TestToolResultCache:
     async def test_caches_read_only_calls_by_arguments(self) -> None:
         cache = ToolResultCache()
         counter = Counter()
-        assert await cache(call(q="a"), counter) == "result"
-        assert await cache(call(q="a"), counter) == "result"
+        assert await cache(InterceptorRequest(context=call(q="a"), call_next=counter)) == "result"
+        assert await cache(InterceptorRequest(context=call(q="a"), call_next=counter)) == "result"
         assert counter.calls == 1
-        await cache(call(q="b"), counter)
+        await cache(InterceptorRequest(context=call(q="b"), call_next=counter))
         assert counter.calls == 2
         assert isinstance(cache.store, InMemoryResultCacheStore)
         assert len(cache.store) == 2
@@ -133,14 +136,17 @@ class TestToolResultCache:
         )
         alice, bob = Counter("alice"), Counter("bob")
         results = await asyncio.gather(
-            cache(call(q="a", tenant="alice"), alice),
-            cache(call(q="a", tenant="bob"), bob),
-            cache(call(q="a", tenant="alice"), alice),
+            cache(InterceptorRequest(context=call(q="a", tenant="alice"), call_next=alice)),
+            cache(InterceptorRequest(context=call(q="a", tenant="bob"), call_next=bob)),
+            cache(InterceptorRequest(context=call(q="a", tenant="alice"), call_next=alice)),
         )
         assert results == ["alice", "bob", "alice"]
         assert (alice.calls, bob.calls) == (1, 1)
         await cache.invalidate("crm")
-        assert await cache(call(q="a", tenant="bob"), bob) == "bob"
+        assert (
+            await cache(InterceptorRequest(context=call(q="a", tenant="bob"), call_next=bob))
+            == "bob"
+        )
         assert bob.calls == 2
 
     async def test_partitions_by_the_access_token_of_the_caller(
@@ -157,10 +163,10 @@ class TestToolResultCache:
         assert "secret" not in interceptors.caller_partition(call())
         cache = ToolResultCache()
         counter = Counter()
-        await cache(call(q="a"), counter)
+        await cache(InterceptorRequest(context=call(q="a"), call_next=counter))
         token = AccessToken(token="secret", client_id="app", scopes=[])
-        await cache(call(q="a"), counter)
-        await cache(call(q="a"), counter)
+        await cache(InterceptorRequest(context=call(q="a"), call_next=counter))
+        await cache(InterceptorRequest(context=call(q="a"), call_next=counter))
         assert counter.calls == 2
 
     async def test_skips_uncacheable_operations(self) -> None:
@@ -172,29 +178,29 @@ class TestToolResultCache:
             capability=resource("crm", "file:///a", "a"),
         )
         for context in (call(WRITER), call(q=object()), read, read):
-            await cache(context, counter)
+            await cache(InterceptorRequest(context=context, call_next=counter))
         assert counter.calls == 4
         custom = ToolResultCache(
             ToolResultCacheConfig(cacheable=lambda capability: capability.name == "delete")
         )
-        await custom(call(WRITER), counter)
-        await custom(call(WRITER), counter)
+        await custom(InterceptorRequest(context=call(WRITER), call_next=counter))
+        await custom(InterceptorRequest(context=call(WRITER), call_next=counter))
         assert counter.calls == 5
 
     async def test_none_results_and_errors_are_not_cached(self) -> None:
         cache = ToolResultCache()
         empty = Counter(result=None)
-        await cache(call(), empty)
-        await cache(call(), empty)
+        await cache(InterceptorRequest(context=call(), call_next=empty))
+        await cache(InterceptorRequest(context=call(), call_next=empty))
         assert empty.calls == 2
 
         async def failing() -> Any:
             raise ServerConnectionError("down")
 
         with pytest.raises(ServerConnectionError):
-            await cache(call(), failing)
+            await cache(InterceptorRequest(context=call(), call_next=failing))
         counter = Counter()
-        assert await cache(call(), counter) == "result"
+        assert await cache(InterceptorRequest(context=call(), call_next=counter)) == "result"
 
     async def test_concurrent_identical_calls_share_one_call(self) -> None:
         cache = ToolResultCache()
@@ -207,7 +213,10 @@ class TestToolResultCache:
             await release.wait()
             return "shared"
 
-        tasks = [asyncio.create_task(cache(call(), slow)) for _ in range(3)]
+        tasks = [
+            asyncio.create_task(cache(InterceptorRequest(context=call(), call_next=slow)))
+            for _ in range(3)
+        ]
         await asyncio.sleep(0.01)
         release.set()
         assert await asyncio.gather(*tasks) == ["shared"] * 3
@@ -221,7 +230,10 @@ class TestToolResultCache:
             await release.wait()
             raise ServerConnectionError("down")
 
-        tasks = [asyncio.create_task(cache(call(), failing)) for _ in range(2)]
+        tasks = [
+            asyncio.create_task(cache(InterceptorRequest(context=call(), call_next=failing)))
+            for _ in range(2)
+        ]
         await asyncio.sleep(0.01)
         release.set()
         results = await asyncio.gather(*tasks, return_exceptions=True)
@@ -236,9 +248,11 @@ class TestToolResultCache:
             await asyncio.Event().wait()
             return "never"
 
-        leader = asyncio.create_task(cache(call(), stuck))
+        leader = asyncio.create_task(cache(InterceptorRequest(context=call(), call_next=stuck)))
         await started.wait()
-        waiter = asyncio.create_task(cache(call(), Counter("own")))
+        waiter = asyncio.create_task(
+            cache(InterceptorRequest(context=call(), call_next=Counter("own")))
+        )
         await asyncio.sleep(0)
         leader.cancel()
         assert await waiter == "own"
@@ -253,9 +267,9 @@ class TestToolResultCache:
             await release.wait()
             return "done"
 
-        leader = asyncio.create_task(cache(call(), slow))
+        leader = asyncio.create_task(cache(InterceptorRequest(context=call(), call_next=slow)))
         await asyncio.sleep(0)
-        waiter = asyncio.create_task(cache(call(), slow))
+        waiter = asyncio.create_task(cache(InterceptorRequest(context=call(), call_next=slow)))
         await asyncio.sleep(0)
         waiter.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -271,20 +285,20 @@ class TestToolResultCache:
             meta=None,
         )
         counter = Counter(result)
-        first = await cache(call(), counter)
-        second = await cache(call(), counter)
+        first = await cache(InterceptorRequest(context=call(), call_next=counter))
+        second = await cache(InterceptorRequest(context=call(), call_next=counter))
         assert first is result
         assert second == result
         assert second is not result
         assert second.structured_content is not result.structured_content
         await cache.invalidate("billing")
-        await cache(call(), counter)
+        await cache(InterceptorRequest(context=call(), call_next=counter))
         assert counter.calls == 1
         await cache.invalidate("crm")
-        await cache(call(), counter)
+        await cache(InterceptorRequest(context=call(), call_next=counter))
         assert counter.calls == 2
         await cache.invalidate()
-        await cache(call(), counter)
+        await cache(InterceptorRequest(context=call(), call_next=counter))
         assert counter.calls == 3
 
     async def test_serves_cached_results_through_the_runtime(self) -> None:

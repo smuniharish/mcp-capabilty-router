@@ -125,27 +125,6 @@ async def test_agent_middleware(capsys: pytest.CaptureFixture[str]) -> None:
     assert "billing_list_invoices" in model.calls[0]
 
 
-async def test_deep_agent(capsys: pytest.CaptureFixture[str]) -> None:
-    model = ScriptedChatModel(
-        responses=[
-            AIMessage(
-                content="",
-                tool_calls=[call("crm_search_customers", {"query": "globex"}, "1")],
-            ),
-            AIMessage(
-                content="",
-                tool_calls=[call("billing_list_invoices", {"customer_id": "c-200"}, "2")],
-            ),
-            AIMessage(content="Globex has one open invoice, inv-2."),
-        ]
-    )
-    await load("11_deep_agent.py").main(model)
-    assert capsys.readouterr().out.splitlines() == [
-        "routed tools called: ['crm_search_customers', 'billing_list_invoices']",
-        "answer: Globex has one open invoice, inv-2.",
-    ]
-
-
 async def test_agent_swarm(capsys: pytest.CaptureFixture[str]) -> None:
     model = ScriptedChatModel(
         responses=[

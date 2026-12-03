@@ -168,35 +168,6 @@ agent = create_agent(
 Retries belong in the runtime rather than in `ToolRetryMiddleware`: the runtime
 retries only failures that can pass, and its circuit breakers count them.
 
-### Deep Agents
-
-[Deep Agents](https://docs.langchain.com/oss/python/deepagents/overview) build on
-LangChain agents, so the same middleware routes MCP tools next to their planning and
-file tools:
-
-!!! warning "Dependency compatibility"
-    As verified on 2026-11-18, Deep Agents 0.7.39 pulls in a Google SDK whose
-    tenacity requirement conflicts with refresh-engine 1.0.1. A strict resolver
-    cannot install these releases together. The repository's development-only
-    override does not establish upstream compatibility; recheck the
-    [dependency audit](https://github.com/smuniharish/mcp-capabilty-router/blob/HEAD/DEPENDENCY_AUDIT.md#known-development-dependency-conflict)
-    before using this combination in production.
-
-```python
-from deepagents import create_deep_agent
-
-from mcp_capability_router.integrations.langchain import (
-    CapabilityRoutingConfig,
-    CapabilityRoutingMiddleware,
-)
-
-agent = create_deep_agent(
-    model="openai:gpt-5.4-mini",
-    middleware=[CapabilityRoutingMiddleware(CapabilityRoutingConfig(runtime=runtime, limit=5))],
-    system_prompt="The crm_* and billing_* tools reach the company systems.",
-)
-```
-
 ### Multi-agent systems
 
 Give each agent of a multi-agent system the tools of its own servers by scoping its

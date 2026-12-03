@@ -14,10 +14,10 @@ from tenacity import AsyncRetrying, retry_if_exception, stop_after_attempt
 
 from mcp_capability_router import (
     AuthenticationError,
-    CallNext,
     CircuitOpenError,
     HealthState,
     Interceptor,
+    InterceptorRequest,
     Operation,
     OperationContext,
     PromptRetrievalError,
@@ -121,8 +121,8 @@ def test_invalid_policies_are_rejected(options: dict[str, Any], message: str) ->
     [("router", True), ("all", True), ("fastmcp", False), ("off", False)],
 )
 def test_the_tracing_mode_leads_the_interceptors(tracing: Any, traced: bool) -> None:
-    async def own(ctx: OperationContext, call_next: CallNext) -> Any:
-        return await call_next()
+    async def own(request: InterceptorRequest) -> Any:
+        return await request.call_next()
 
     pipeline = OperationPipeline(RuntimeConfig(tracing=tracing, interceptors=[own]))
     chain = pipeline._interceptors
@@ -267,16 +267,16 @@ async def test_interceptors_run_in_order_with_the_context() -> None:
     seen: list[str] = []
 
     def interceptor(label: str) -> Any:
-        async def intercept(ctx: OperationContext, call_next: Callable[[], Awaitable[Any]]) -> Any:
-            seen.append(f"{label}:{ctx.operation}")
-            result = await call_next()
+        async def intercept(request: InterceptorRequest) -> Any:
+            seen.append(f"{label}:{request.context.operation}")
+            result = await request.call_next()
             seen.append(f"{label}:done")
             return result
 
         return intercept
 
     class ShortCircuit(Interceptor):
-        async def __call__(self, ctx: OperationContext, call_next: CallNext, /) -> Any:
+        async def __call__(self, request: InterceptorRequest, /) -> Any:
             return "cached"
 
     pipeline = make_pipeline(interceptors=[interceptor("outer"), interceptor("inner")])

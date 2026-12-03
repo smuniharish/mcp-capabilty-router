@@ -64,12 +64,12 @@ To test how your application handles failures, subclass `FastMCPAdapter`, or wri
 small `MCPAdapter` subclass, and raise the router's exceptions:
 
 ```python
-from collections.abc import Mapping
 from typing import Any
 
 from fastmcp import FastMCP
 
 from mcp_capability_router import (
+    AdapterToolRequest,
     FastMCPAdapter,
     FastMCPConfig,
     RegisterServerRequest,
@@ -84,11 +84,11 @@ class FlakyAdapter(FastMCPAdapter):
         super().__init__(FastMCPConfig(target=server))
         self.failures = failures
 
-    async def call_tool(self, name: str, arguments: Mapping[str, Any]) -> Any:
+    async def call_tool(self, request: AdapterToolRequest) -> Any:
         if self.failures:
             self.failures -= 1
             raise ServerUnavailableError("server overloaded")
-        return await super().call_tool(name, arguments)
+        return await super().call_tool(request)
 
 
 adapter = FlakyAdapter(billing_server(), failures=2)

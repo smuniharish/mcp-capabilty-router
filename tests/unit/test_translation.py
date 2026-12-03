@@ -20,7 +20,7 @@ from mcp_capability_router import (
     ServerUnavailableError,
     ToolExecutionError,
 )
-from mcp_capability_router._internal.translation import redact_urls, translate_error, translated
+from mcp_capability_router._internal.translation import redact_secrets, translate_error, translated
 
 
 def status_error(status: int) -> httpx2.HTTPStatusError:
@@ -122,5 +122,7 @@ def test_keeps_url_credentials_out_of_transport_errors() -> None:
     assert "'https://mcp.example.com/mcp'" in message
     connect = httpx2.ConnectError(f"cannot reach {url}")
     assert str(translate_error(connect)) == "cannot reach https://mcp.example.com/mcp"
-    assert redact_urls("see http://host/path and ws://a@b?c=d") == "see http://host/path and ws://b"
+    assert (
+        redact_secrets("see http://host/path and ws://a@b?c=d") == "see http://host/path and ws://b"
+    )
     assert str(translate_error(OSError())) == "OSError"

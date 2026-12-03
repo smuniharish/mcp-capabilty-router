@@ -68,6 +68,39 @@ class OperationContext:
     arguments: Mapping[str, Any] | None = field(default=None, repr=False)
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class AdapterToolRequest:
+    """Names an adapter tool and supplies its arguments."""
+
+    name: str
+    arguments: Mapping[str, Any] = field(repr=False)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class AdapterPromptRequest:
+    """Names an adapter prompt and supplies its arguments."""
+
+    name: str
+    arguments: Mapping[str, str] = field(repr=False)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RegistryListRequest:
+    """Selects registry entries by server, capability type, or both."""
+
+    server_id: str | None = None
+    type: CapabilityType | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CandidateRetrievalRequest:
+    """Ranks the given candidate capabilities for a query."""
+
+    query: str = field(repr=False)
+    candidates: Sequence[Capability] = field(repr=False)
+    limit: int
+
+
 class MCPAdapter(ABC):
     """Connects the runtime to one MCP server.
 
@@ -117,16 +150,16 @@ class MCPAdapter(ABC):
         yield  # Makes this method an async generator that yields nothing.
 
     @abstractmethod
-    async def call_tool(self, name: str, arguments: Mapping[str, Any]) -> Any:
-        """Call the tool `name` with `arguments` and return its result."""
+    async def call_tool(self, request: AdapterToolRequest) -> Any:
+        """Call the requested tool and return its result."""
 
     @abstractmethod
     async def read_resource(self, uri: str) -> Any:
         """Read the resource at `uri` and return its contents."""
 
     @abstractmethod
-    async def get_prompt(self, name: str, arguments: Mapping[str, str]) -> Any:
-        """Render the prompt `name` with `arguments` and return the result."""
+    async def get_prompt(self, request: AdapterPromptRequest) -> Any:
+        """Render the requested prompt and return the result."""
 
 
 type AdapterFactory = Callable[[], MCPAdapter | Awaitable[MCPAdapter]]
@@ -173,13 +206,13 @@ class CapabilityRegistry(ABC):
         }
 
     @abstractmethod
-    async def list(
-        self,
-        *,
-        server_id: str | None = None,
-        type: CapabilityType | None = None,
-    ) -> Sequence[Capability]:
-        """Return the stored capabilities, optionally filtered by server and type."""
+    async def list(self, request: RegistryListRequest | None = None) -> Sequence[Capability]:
+        """Return the stored capabilities, optionally filtered by server and type.
+
+        Retrieval passes its server and type filters here, so an implementation
+        backed by a database should answer them from an index rather than read
+        every capability.
+        """
 
     async def close(self) -> None:  # noqa: B027
         """Release the resources of the registry; does nothing by default."""
@@ -193,9 +226,7 @@ class CapabilityRetriever(ABC):
     """
 
     @abstractmethod
-    async def retrieve(
-        self, query: str, candidates: Sequence[Capability], *, limit: int
-    ) -> list[Capability]:
+    async def retrieve(self, request: CandidateRetrievalRequest) -> list[Capability]:
         """Return at most `limit` of `candidates`, best match first."""
 
     async def forget(self, capability_ids: Collection[str]) -> None:  # noqa: B027
@@ -215,6 +246,14 @@ type CallNext = Callable[[], Awaitable[Any]]
 """Runs the rest of the pipeline and returns the result of the operation."""
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class InterceptorRequest:
+    """Carries the operation context and the next pipeline step."""
+
+    context: OperationContext
+    call_next: CallNext = field(repr=False)
+
+
 class Interceptor(ABC):
     """Wraps every operation that the runtime performs on a server.
 
@@ -229,18 +268,18 @@ class Interceptor(ABC):
     Example:
         ```python
         class Audit(Interceptor):
-            async def __call__(self, context: OperationContext, call_next: CallNext):
-                print(f"{context.operation} on {context.server_id}")
-                return await call_next()
+            async def __call__(self, request: InterceptorRequest):
+                print(f"{request.context.operation} on {request.context.server_id}")
+                return await request.call_next()
         ```
     """
 
     @abstractmethod
-    async def __call__(self, context: OperationContext, call_next: CallNext, /) -> Any:
-        """Run the operation by awaiting `call_next()`, and return its result."""
+    async def __call__(self, request: InterceptorRequest, /) -> Any:
+        """Run the operation by awaiting the next pipeline step."""
 
 
-type InterceptorFunction = Callable[[OperationContext, CallNext], Awaitable[Any]]
+type InterceptorFunction = Callable[[InterceptorRequest], Awaitable[Any]]
 """An async function that wraps an operation like `Interceptor.__call__`."""
 
 type InterceptorLike = Interceptor | InterceptorFunction

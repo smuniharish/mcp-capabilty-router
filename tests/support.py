@@ -8,10 +8,18 @@ from typing import TYPE_CHECKING, Any
 from fastmcp import FastMCP
 from mcp import types
 
-from mcp_capability_router import Capability, MCPAdapter, Prompt, Resource, Tool
+from mcp_capability_router import (
+    AdapterPromptRequest,
+    AdapterToolRequest,
+    Capability,
+    MCPAdapter,
+    Prompt,
+    Resource,
+    Tool,
+)
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Sequence
 
 
 def mcp_tool(name: str, description: str = "", **fields: Any) -> types.Tool:
@@ -123,7 +131,8 @@ class FakeAdapter(MCPAdapter):
         await self._step("list_prompts")
         return list(self.prompts)
 
-    async def call_tool(self, name: str, arguments: Mapping[str, Any]) -> Any:
+    async def call_tool(self, request: AdapterToolRequest) -> Any:
+        name, arguments = request.name, request.arguments
         await self._step("call_tool", (name, dict(arguments)))
         return {"tool": name, "arguments": dict(arguments)}
 
@@ -131,7 +140,8 @@ class FakeAdapter(MCPAdapter):
         await self._step("read_resource", uri)
         return f"contents of {uri}"
 
-    async def get_prompt(self, name: str, arguments: Mapping[str, str]) -> Any:
+    async def get_prompt(self, request: AdapterPromptRequest) -> Any:
+        name, arguments = request.name, request.arguments
         await self._step("get_prompt", (name, dict(arguments)))
         return f"prompt {name} with {dict(arguments)}"
 

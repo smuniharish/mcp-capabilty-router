@@ -238,13 +238,14 @@ the runtime then adds none. See [Observability](observability.md).
 ```python
 from mcp_capability_router import (
     InMemoryResultCacheStore,
+    InMemoryResultCacheStoreConfig,
     MCPRuntime,
     RuntimeConfig,
     ToolResultCache,
     ToolResultCacheConfig,
 )
 
-store = InMemoryResultCacheStore(max_entries=1024)
+store = InMemoryResultCacheStore(InMemoryResultCacheStoreConfig(max_entries=1024))
 cache = ToolResultCache(ToolResultCacheConfig(ttl=60, store=store))
 runtime = MCPRuntime(RuntimeConfig(interceptors=[cache]))
 await cache.invalidate("catalog")

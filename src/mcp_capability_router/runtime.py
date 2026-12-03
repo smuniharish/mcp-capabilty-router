@@ -34,15 +34,20 @@ from ._internal.pipeline import OperationPipeline
 from ._internal.servers import ServerHandle
 from ._internal.sources import CapabilitySource, RegistryOperation
 from ._internal.templates import expand_template
+from ._internal.translation import redact_secrets
 from .adapters import FastMCPAdapter, FastMCPConfig
 from .config import RuntimeConfig
 from .contracts import (
     AdapterFactory,
+    AdapterPromptRequest,
+    AdapterToolRequest,
+    CandidateRetrievalRequest,
     CapabilityRegistry,
     CapabilityRetriever,
     MCPAdapter,
     Operation,
     OperationContext,
+    RegistryListRequest,
 )
 from .errors import (
     CapabilityNotFoundError,
@@ -50,6 +55,7 @@ from .errors import (
     ConfigurationError,
     InvalidRequestError,
     RefreshError,
+    RefreshFailure,
     RuntimeClosedError,
     ServerConnectionError,
     ServerNotFoundError,
@@ -82,7 +88,7 @@ from .models import (
 from .registry import InMemoryRegistry
 from .resilience import is_retryable
 from .retrieval import LoomRetriever
-from .tools import RoutedTool
+from .tools import RoutedTool, RoutedToolConfig
 
 if TYPE_CHECKING:
     from collections.abc import (
@@ -384,10 +390,11 @@ class MCPRuntime:
                 server.active = False
                 try:
                     await self._dispose_locked(server_id, server, forget=True)
-                except Exception:
-                    logger.exception(
-                        "Cleaning up the failed registration of server %r failed",
+                except Exception as error:
+                    logger.error(
+                        "Cleaning up the failed registration of server %r failed: %s",
                         server_id,
+                        redact_secrets(str(error)),
                     )
                 raise
 
@@ -555,7 +562,7 @@ class MCPRuntime:
             tool,
             Operation.CALL_TOOL,
             values,
-            lambda adapter: adapter.call_tool(tool.name, values),
+            lambda adapter: adapter.call_tool(AdapterToolRequest(name=tool.name, arguments=values)),
         )
 
     async def read_resource(self, request: CapabilityRequest) -> Any:
@@ -635,7 +642,9 @@ class MCPRuntime:
             prompt,
             Operation.GET_PROMPT,
             values,
-            lambda adapter: adapter.get_prompt(prompt.name, values),
+            lambda adapter: adapter.get_prompt(
+                AdapterPromptRequest(name=prompt.name, arguments=values)
+            ),
         )
 
     async def tool(self, request: ToolRequest) -> RoutedTool:
@@ -647,7 +656,11 @@ class MCPRuntime:
             RuntimeClosedError: If the runtime is closed.
         """
         capability = await self._typed(request.capability_id, Tool)
-        return RoutedTool(request.name or capability.name, capability, self)
+        return RoutedTool(
+            RoutedToolConfig(
+                name=request.name or capability.name, capability=capability, runtime=self
+            )
+        )
 
     async def route_tools(self, request: RouteToolsRequest) -> list[RoutedTool]:
         """Return the tools that best match a query, ready to show to a model.
@@ -674,7 +687,11 @@ class MCPRuntime:
             )
         )
         return [
-            RoutedTool(self._routed_name(tool, request.server_id), tool, self)
+            RoutedTool(
+                RoutedToolConfig(
+                    name=self._routed_name(tool, request.server_id), capability=tool, runtime=self
+                )
+            )
             for tool in capabilities
             if isinstance(tool, Tool)
         ]
@@ -710,7 +727,11 @@ class MCPRuntime:
             servers = ", ".join(sorted(match.server_id for match in matches))
             msg = f"tool name {name!r} is ambiguous between servers: {servers}"
             raise InvalidRequestError(msg)
-        return RoutedTool(name, matches[0], self) if matches else None
+        return (
+            RoutedTool(RoutedToolConfig(name=name, capability=matches[0], runtime=self))
+            if matches
+            else None
+        )
 
     def as_mcp_server(self, config: GatewayConfig | None = None) -> FastMCP:
         """Return a FastMCP server that serves the router to any MCP client.
@@ -732,10 +753,10 @@ class MCPRuntime:
                 extra.
             RuntimeClosedError: If the runtime is closed.
         """
-        from .gateway import GatewayConfig, build_server
+        from .gateway import GatewayConfig, _build_server
 
         self._ensure_open()
-        return build_server(self, config if config is not None else GatewayConfig())
+        return _build_server(self, config if config is not None else GatewayConfig())
 
     async def health(self, request: ServerRequest) -> HealthState:
         """Return the health of a server, the worst among its circuits.
@@ -757,7 +778,9 @@ class MCPRuntime:
         self._ensure_open()
         if request.server_id is not None:
             self._server(request.server_id)
-        candidates = await self.registry.list(server_id=request.server_id, type=request.type)
+        candidates = await self.registry.list(
+            RegistryListRequest(server_id=request.server_id, type=request.type)
+        )
         if request.where is not None:
             candidates = [capability for capability in candidates if request.where(capability)]
         if not request.include_unhealthy and candidates:
@@ -766,7 +789,11 @@ class MCPRuntime:
                 candidates = [c for c in candidates if c.server_id not in unhealthy]
         if not candidates:
             return []
-        return await self.retriever.retrieve(request.query, candidates, limit=request.limit)
+        return await self.retriever.retrieve(
+            CandidateRetrievalRequest(
+                query=request.query, candidates=candidates, limit=request.limit
+            )
+        )
 
     async def _resolve(self, capability_id: str) -> Capability:
         self._ensure_open()
@@ -919,7 +946,7 @@ class MCPRuntime:
             cause = server.source.take_error()
             detail = "; ".join(issue.message for issue in result.errors)
             msg = f"refresh of server {server_id!r} failed: {detail or 'no detail'}"
-            raise RefreshError(msg, result) from cause
+            raise RefreshError(RefreshFailure(message=msg, result=result)) from cause
         return result
 
     async def _background_refresh(self, server_id: str, trigger: TriggerSource) -> None:
@@ -933,10 +960,15 @@ class MCPRuntime:
                 "Automatic %s refresh of server %r failed: %s",
                 trigger,
                 server_id,
-                error,
+                redact_secrets(str(error)),
             )
-        except Exception:
-            logger.exception("Automatic %s refresh of server %r failed", trigger, server_id)
+        except Exception as error:
+            logger.error(
+                "Automatic %s refresh of server %r failed: %s",
+                trigger,
+                server_id,
+                redact_secrets(str(error)),
+            )
 
     async def _watch(self, server_id: str, events: RefreshEventSource) -> None:
         # A burst of events that arrives during a refresh causes one more refresh.
@@ -955,8 +987,12 @@ class MCPRuntime:
                             events.task_done()
             else:
                 await self._watch_iterable(server_id, events)
-        except Exception:
-            logger.exception("The change events of server %r failed", server_id)
+        except Exception as error:
+            logger.error(
+                "The change events of server %r failed: %s",
+                server_id,
+                redact_secrets(str(error)),
+            )
 
     async def _watch_iterable(self, server_id: str, events: AsyncIterable[object]) -> None:
         changed = asyncio.Event()
@@ -1092,7 +1128,7 @@ class MCPRuntime:
         registry, are stored here.
         """
         ids = {capability.capability_id for capability in discovered}
-        stored = await self.registry.list(server_id=server_id)
+        stored = await self.registry.list(RegistryListRequest(server_id=server_id))
         dropped = [c.capability_id for c in stored if c.capability_id not in ids]
         for capability_id in dropped:
             await self.registry.remove(capability_id)
@@ -1118,7 +1154,7 @@ class MCPRuntime:
             self._pipeline.remove_server(server_id)
             try:
                 if forget:
-                    stored = await self.registry.list(server_id=server_id)
+                    stored = await self.registry.list(RegistryListRequest(server_id=server_id))
                     await self.registry.remove_server(server_id)
                     await self._forget([c.capability_id for c in stored])
             finally:
@@ -1132,9 +1168,9 @@ class MCPRuntime:
             return
         try:
             await self.retriever.forget(capability_ids)
-        except Exception:
+        except Exception as error:
             logger.warning(
-                "The retriever failed to forget %d removed capabilities",
+                "The retriever failed to forget %d removed capabilities: %s",
                 len(capability_ids),
-                exc_info=True,
+                redact_secrets(str(error)),
             )

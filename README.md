@@ -228,8 +228,8 @@ The [documentation](https://mcp-capabilty-router.readthedocs.io/en/latest/) cove
   feature, including a
   [production checklist](https://mcp-capabilty-router.readthedocs.io/en/latest/guides/production/)
 - [Runnable examples](https://mcp-capabilty-router.readthedocs.io/en/latest/examples/),
-  from a quick start to any framework, the MCP gateway, Deep Agents, and a durable
-  capability index
+  from a quick start to any framework, the MCP gateway, and a durable capability
+  index
 - The [API reference](https://mcp-capabilty-router.readthedocs.io/en/latest/api/)
 - The [architecture](https://mcp-capabilty-router.readthedocs.io/en/latest/architecture/overview/)
   and its guarantees

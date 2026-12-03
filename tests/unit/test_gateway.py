@@ -22,6 +22,7 @@ from pydantic import ValidationError
 from mcp_capability_router import (
     ConfigurationError,
     GatewayConfig,
+    InterceptorRequest,
     MCPRuntime,
     RefreshPolicy,
     RegisterServerRequest,
@@ -46,7 +47,6 @@ from tests.support import (
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
-    from mcp_capability_router.contracts import CallNext, OperationContext
 
 CATALOG = GatewayConfig(mode="catalog")
 
@@ -382,7 +382,8 @@ class TestPolicies:
     async def guarded() -> tuple[MCPRuntime, list[str]]:
         seen: list[str] = []
 
-        async def deny_failures(context: OperationContext, call_next: CallNext) -> Any:
+        async def deny_failures(request: InterceptorRequest) -> Any:
+            context = request.context
             target = context.capability.capability_id if context.capability else ""
             seen.append(target)
             if target in {"demo:tool:fail", "demo:prompt:summarize"} or (
@@ -390,7 +391,7 @@ class TestPolicies:
             ):
                 msg = f"policy denies {target}"
                 raise PermissionError(msg)
-            return await call_next()
+            return await request.call_next()
 
         runtime = MCPRuntime(RuntimeConfig(interceptors=[deny_failures]))
         policy = RefreshPolicy(on_register=True)

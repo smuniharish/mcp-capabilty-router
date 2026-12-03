@@ -6,6 +6,8 @@
 
 ::: mcp_capability_router.RoutedTool
 
+::: mcp_capability_router.RoutedToolConfig
+
 ::: mcp_capability_router.StateStoreFactory
 
 ## Requests

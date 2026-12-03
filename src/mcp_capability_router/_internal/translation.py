@@ -54,25 +54,45 @@ def _codes() -> tuple[frozenset[int], frozenset[int], int, int]:
     return invalid, protocol, types.CONNECTION_CLOSED, types.REQUEST_TIMEOUT
 
 
-_URL = re.compile(
-    r"(?P<scheme>[a-zA-Z][\w+.-]*://)(?:[^\s'\"@?#]*@)?(?P<rest>[^\s'\"?#]*)"
-    r"(?:\?[^\s'\"#]*)?(?:#[^\s'\"]*)?"
+_URL = re.compile(r"(?P<scheme>[a-zA-Z][\w+.-]*://)(?P<body>[^\s'\"<>]*)")
+# An authority without user information: a host, or an IP literal, and a port.
+_HOST = re.compile(r"(?:\[[0-9A-Fa-f:.]*\]|[\w.~%-]*)(?::\d*)?")
+_CREDENTIAL = re.compile(
+    r"(?i)(?P<label>\b[\w-]*(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?key"
+    r"|authorization)[\w-]*['\"]?\s*[=:]\s*['\"]?(?:(?:bearer|basic)\s+)?"
+    r"|\b(?:token|[\w-]*(?:api|access|auth|refresh|id|client)[_-]token)\s*[=:]\s*['\"]?"
+    r"(?:(?:bearer|basic)\s+)?"
+    r"|\bbearer\s+)(?P<value>[^\s'\",;&}]+)"
 )
 
 
-def redact_urls(message: str) -> str:
-    """Remove the user information, query strings, and fragments of the URLs in `message`.
+def _redact_url(match: re.Match[str]) -> str:
+    body = match["body"]
+    authority = re.split(r"[/?#]", body, maxsplit=1)[0]
+    # User information cannot be told apart from an `@` in a path or query
+    # unless the authority is a plain host, so anything else is hidden up to
+    # the last `@`; a password with unencoded `/`, `?`, `#`, or `@` stays hidden.
+    if "@" in body and not _HOST.fullmatch(authority):
+        body = body.rpartition("@")[2]
+    return match["scheme"] + re.split(r"[?#]", body, maxsplit=1)[0]
+
+
+def redact_secrets(message: str) -> str:
+    """Remove the credentials in `message`: those of URLs, and labelled ones.
 
     Transport errors name the URL they failed on, and server URLs often carry
     credentials as `user:password@`, as query parameters such as `api_key`, or
-    as fragments such as `#access_token=`. User information is matched up to the
-    last `@` before any query, so an unencoded `/` in a password stays hidden.
+    as fragments such as `#access_token=`; each URL loses its user information,
+    query string, and fragment. Values that follow `Bearer`, or a label such as
+    `password=`, `token:`, or `Authorization: Basic`, are replaced by `[redacted]`.
+    A URL ends at whitespace, so a literal space in a password cannot be recognized.
     """
-    return _URL.sub(r"\g<scheme>\g<rest>", message)
+    message = _URL.sub(_redact_url, message)
+    return _CREDENTIAL.sub(r"\g<label>[redacted]", message)
 
 
 def _transport(error: BaseException) -> str:
-    return redact_urls(str(error)) or type(error).__name__
+    return redact_secrets(str(error)) or type(error).__name__
 
 
 def _causes(error: BaseException) -> Iterator[BaseException]:
@@ -173,7 +193,7 @@ def translate_error(error: Exception) -> Exception:
         if replacement is None:
             continue
         if all(replacement is not item for item in chain):
-            disclosing = any(redact_urls(str(item)) != str(item) for item in chain)
+            disclosing = any(redact_secrets(str(item)) != str(item) for item in chain)
             replacement.__cause__ = None if disclosing else error
             replacement.__suppress_context__ = True
         return replacement

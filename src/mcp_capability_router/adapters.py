@@ -13,7 +13,7 @@ from pydantic import Field, model_validator
 
 from ._internal.model import FrozenModel
 from ._internal.translation import translate_error, translated
-from .contracts import MCPAdapter
+from .contracts import AdapterPromptRequest, AdapterToolRequest, MCPAdapter
 from .errors import InvalidRequestError, ToolExecutionError
 from .models import CapabilityType
 
@@ -206,7 +206,7 @@ class FastMCPAdapter(MCPAdapter):
                 raise
             raise replacement  # noqa: B904 - `translate_error` chains it
 
-    async def call_tool(self, name: str, arguments: Mapping[str, Any]) -> CallToolResult:
+    async def call_tool(self, request: AdapterToolRequest) -> CallToolResult:
         """Call the tool `name` and return its result.
 
         Raises:
@@ -214,6 +214,7 @@ class FastMCPAdapter(MCPAdapter):
                 the server has no tool named `name`.
             InvalidRequestError: If the server rejects the request.
         """
+        name, arguments = request.name, request.arguments
         result = await translated(
             self._client.call_tool(name, dict(arguments), raise_on_error=False)
         )
@@ -227,9 +228,9 @@ class FastMCPAdapter(MCPAdapter):
         """Read the resource at `uri`."""
         return await translated(self._client.read_resource(uri))
 
-    async def get_prompt(self, name: str, arguments: Mapping[str, str]) -> types.GetPromptResult:
-        """Render the prompt `name` with `arguments`."""
-        return await translated(self._client.get_prompt(name, dict(arguments)))
+    async def get_prompt(self, request: AdapterPromptRequest) -> types.GetPromptResult:
+        """Render the requested prompt."""
+        return await translated(self._client.get_prompt(request.name, dict(request.arguments)))
 
     async def _list[T](
         self,

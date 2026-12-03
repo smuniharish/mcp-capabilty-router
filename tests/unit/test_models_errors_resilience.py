@@ -27,6 +27,7 @@ from mcp_capability_router import (
     ProtocolError,
     RateLimitError,
     RefreshError,
+    RefreshFailure,
     ResiliencePolicy,
     Resource,
     ResourceReadError,
@@ -164,7 +165,7 @@ class TestErrors:
 
     def test_refresh_error_keeps_the_result(self) -> None:
         result = failed_result()
-        error = RefreshError("failed", result)
+        error = RefreshError(RefreshFailure(message="failed", result=result))
         assert error.result is result
         assert str(error) == "failed"
 
@@ -199,12 +200,12 @@ class TestFailureClassification:
         assert categorize_failure(error) is category
 
     def test_refresh_errors_are_categorized_by_their_cause(self) -> None:
-        with_cause = RefreshError("failed", failed_result())
+        with_cause = RefreshError(RefreshFailure(message="failed", result=failed_result()))
         with_cause.__cause__ = AuthenticationError()
         assert categorize_failure(with_cause) is FailureCategory.AUTHENTICATION_FAILURE
-        assert categorize_failure(RefreshError("failed", failed_result())) is (
-            FailureCategory.UNKNOWN
-        )
+        assert categorize_failure(
+            RefreshError(RefreshFailure(message="failed", result=failed_result()))
+        ) is (FailureCategory.UNKNOWN)
 
     @pytest.mark.parametrize(
         "error",

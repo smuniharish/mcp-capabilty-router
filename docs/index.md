@@ -47,8 +47,8 @@ however many servers and tools you register.
 
     ---
 
-    Ready-to-call tools for any framework, LangChain middleware for `create_agent`
-    and Deep Agents, and an MCP gateway that serves the router to any MCP client.
+    Ready-to-call tools for any framework, LangChain middleware for `create_agent`,
+    and an MCP gateway that serves the router to any MCP client.
 
 </div>
 

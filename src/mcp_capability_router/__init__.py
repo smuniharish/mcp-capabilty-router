@@ -13,15 +13,20 @@ from .adapters import FastMCPAdapter, FastMCPConfig, FastMCPTarget
 from .config import RuntimeConfig, StateStoreFactory
 from .contracts import (
     AdapterFactory,
+    AdapterPromptRequest,
+    AdapterToolRequest,
     CallNext,
+    CandidateRetrievalRequest,
     CapabilityRegistry,
     CapabilityRetriever,
     Interceptor,
     InterceptorFunction,
     InterceptorLike,
+    InterceptorRequest,
     MCPAdapter,
     Operation,
     OperationContext,
+    RegistryListRequest,
 )
 from .errors import (
     AuthenticationError,
@@ -37,6 +42,7 @@ from .errors import (
     ProtocolError,
     RateLimitError,
     RefreshError,
+    RefreshFailure,
     ResourceReadError,
     RuntimeClosedError,
     ServerConnectionError,
@@ -68,7 +74,9 @@ from .inputs import (
     ToolRequest,
 )
 from .interceptors import (
+    CacheSetRequest,
     InMemoryResultCacheStore,
+    InMemoryResultCacheStoreConfig,
     ResultCacheStore,
     ToolResultCache,
     ToolResultCacheConfig,
@@ -97,7 +105,7 @@ from .resilience import (
 )
 from .retrieval import Embedder, LoomRetriever, LoomRetrieverConfig, document_text
 from .runtime import MCPRuntime
-from .tools import RoutedTool
+from .tools import RoutedTool, RoutedToolConfig
 
 __version__ = VERSION
 
@@ -106,9 +114,13 @@ logging.getLogger(__name__).addHandler(logging.NullHandler())
 __all__ = [
     "TRANSIENT_FAILURES",
     "AdapterFactory",
+    "AdapterPromptRequest",
+    "AdapterToolRequest",
     "AuthenticationError",
     "AuthorizationError",
+    "CacheSetRequest",
     "CallNext",
+    "CandidateRetrievalRequest",
     "Capability",
     "CapabilityFilter",
     "CapabilityNotFoundError",
@@ -131,9 +143,11 @@ __all__ = [
     "HealthState",
     "InMemoryRegistry",
     "InMemoryResultCacheStore",
+    "InMemoryResultCacheStoreConfig",
     "Interceptor",
     "InterceptorFunction",
     "InterceptorLike",
+    "InterceptorRequest",
     "InvalidRequestError",
     "LoomRetriever",
     "LoomRetrieverConfig",
@@ -151,9 +165,11 @@ __all__ = [
     "RateLimitError",
     "RefreshError",
     "RefreshEventSource",
+    "RefreshFailure",
     "RefreshPolicy",
     "RefreshServersRequest",
     "RegisterServerRequest",
+    "RegistryListRequest",
     "ResiliencePolicy",
     "ResolveToolRequest",
     "Resource",
@@ -164,6 +180,7 @@ __all__ = [
     "RetrieveRequest",
     "RouteToolsRequest",
     "RoutedTool",
+    "RoutedToolConfig",
     "RouterProvider",
     "RouterSearchConfig",
     "RouterSearchTransform",

@@ -16,7 +16,6 @@ Requires the `redis` extra and a Redis server:
 
 import asyncio
 import os
-from collections.abc import Mapping
 from contextlib import AsyncExitStack
 from typing import Any
 
@@ -28,6 +27,8 @@ from pydantic import TypeAdapter
 from redis.asyncio import Redis
 
 from mcp_capability_router import (
+    AdapterToolRequest,
+    CacheSetRequest,
     CircuitOpenError,
     ExecuteRequest,
     FastMCPAdapter,
@@ -59,7 +60,8 @@ class RedisResultCacheStore(ResultCacheStore):
         document = await self._client.get(self._namespace + key)
         return None if document is None else RESULTS.validate_json(document)
 
-    async def set(self, key: str, value: Any, ttl: float) -> None:
+    async def set(self, request: CacheSetRequest) -> None:
+        key, value, ttl = request.key, request.value, request.ttl
         if not isinstance(value, CallToolResult):
             msg = "this example store accepts only CallToolResult values"
             raise TypeError(msg)
@@ -81,12 +83,12 @@ class CountingAdapter(FastMCPAdapter):
         self.name = name
         self.down = False
 
-    async def call_tool(self, name: str, arguments: Mapping[str, Any]) -> Any:
-        print(f"  {self.name} calls the server: {name}")
+    async def call_tool(self, request: AdapterToolRequest) -> Any:
+        print(f"  {self.name} calls the server: {request.name}")
         if self.down:
             msg = "crm is down"
             raise ServerUnavailableError(msg)
-        return await super().call_tool(name, arguments)
+        return await super().call_tool(request)
 
 
 async def main() -> None:

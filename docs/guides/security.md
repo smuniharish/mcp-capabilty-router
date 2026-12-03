@@ -55,8 +55,11 @@ The router keeps credentials out of what it reports:
   `code_mode_options`, which hold gateway authentication; the `repr` of requests and
   of `OperationContext` leaves out tool and prompt arguments.
 - Transport errors, such as an HTTP 401 or a refused connection, lose the user
-  information, query strings, and fragments of the URLs in their messages. When a
-  chained cause would still show such a URL, the router error drops the chain.
+  information, query strings, and fragments of the URLs in their messages, and
+  values labelled as credentials, such as `Authorization: Bearer …`, `password=…`,
+  or `"api_key": "…"`, become `[redacted]`. When a chained cause would still show
+  such a value, the router error drops the chain. A URL ends at whitespace, so a
+  password with a literal space cannot be recognized.
 - Router spans record server targets and resource URIs without user information,
   query strings, or fragments, and record tool arguments and results only with
   `OpenTelemetryConfig(capture_tool_content=True)`.
@@ -84,7 +87,6 @@ policy for every caller, agent, application, or [gateway](gateway.md) client:
 <!-- test -->
 ```python
 import asyncio
-from collections.abc import Awaitable, Callable
 from typing import Any
 
 from fastmcp import FastMCP
@@ -92,9 +94,9 @@ from fastmcp import FastMCP
 from mcp_capability_router import (
     AuthorizationError,
     ExecuteRequest,
+    InterceptorRequest,
     MCPRuntime,
     Operation,
-    OperationContext,
     RefreshPolicy,
     RegisterServerRequest,
     RuntimeConfig,
@@ -116,7 +118,8 @@ def delete_customer(name: str) -> str:
     return f"deleted {name}"
 
 
-async def read_only(context: OperationContext, call_next: Callable[[], Awaitable[Any]]) -> Any:
+async def read_only(request: InterceptorRequest) -> Any:
+    context = request.context
     capability = context.capability
     if (
         context.operation is Operation.CALL_TOOL
@@ -125,7 +128,7 @@ async def read_only(context: OperationContext, call_next: Callable[[], Awaitable
     ):
         msg = f"{capability.capability_id} may change data"
         raise AuthorizationError(msg)
-    return await call_next()
+    return await request.call_next()
 
 
 async def main() -> None:

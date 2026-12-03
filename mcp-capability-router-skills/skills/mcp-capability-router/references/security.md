@@ -42,12 +42,12 @@ Tools expose their annotations as `read_only`, `destructive`, `idempotent`, and
 including the gateway:
 
 ```python
-async def read_only(context: OperationContext, call_next: Callable[[], Awaitable[Any]]) -> Any:
-    capability = context.capability
+async def read_only(request: InterceptorRequest) -> Any:
+    capability = request.context.capability
     if isinstance(capability, Tool) and not capability.read_only:
         msg = f"{capability.capability_id} may change data"
         raise AuthorizationError(msg)
-    return await call_next()
+    return await request.call_next()
 ```
 
 - Annotations are hints from the server; prefer explicit allow-lists of capability

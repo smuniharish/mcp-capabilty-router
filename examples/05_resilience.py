@@ -10,7 +10,6 @@ Health is reported from the circuits, and unhealthy servers drop out of retrieva
 import asyncio
 import logging
 import sys
-from collections.abc import Mapping
 from typing import Any
 
 from aiolimiter import AsyncLimiter
@@ -20,14 +19,14 @@ from purgatory import AsyncCircuitBreakerFactory
 from tenacity import AsyncRetrying, retry_if_exception, stop_after_attempt, wait_none
 
 from mcp_capability_router import (
-    CallNext,
+    AdapterToolRequest,
     CircuitOpenError,
     ExecuteRequest,
     FastMCPAdapter,
     FastMCPConfig,
     Interceptor,
+    InterceptorRequest,
     MCPRuntime,
-    OperationContext,
     RefreshPolicy,
     RegisterServerRequest,
     ResiliencePolicy,
@@ -47,18 +46,19 @@ class UnreliableAdapter(FastMCPAdapter):
         super().__init__(FastMCPConfig(target=server))
         self.failures = failures
 
-    async def call_tool(self, name: str, arguments: Mapping[str, Any]) -> Any:
+    async def call_tool(self, request: AdapterToolRequest) -> Any:
         if self.failures:
             self.failures -= 1
             msg = "server overloaded"
             raise ServerUnavailableError(msg)
-        return await super().call_tool(name, arguments)
+        return await super().call_tool(request)
 
 
 class Audit(Interceptor):
     """Prints the outcome of every tool call; interceptors may also be async functions."""
 
-    async def __call__(self, context: OperationContext, call_next: CallNext, /) -> Any:
+    async def __call__(self, request: InterceptorRequest, /) -> Any:
+        context, call_next = request.context, request.call_next
         operation = f"{context.operation} on {context.server_id}"
         try:
             result = await call_next()

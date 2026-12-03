@@ -38,7 +38,6 @@ stable PyPI release as its lower bound, and the lock selects that release. The C
 | Docs group | [mkdocstrings-python](https://pypi.org/project/mkdocstrings-python/) | 2.0.11 | 2.0.11 | 2.0.11 | Current |
 | Docs group | [zensical](https://pypi.org/project/zensical/) | 0.1.5 | 0.1.5 | 0.1.5 | Current |
 | Examples group | [asyncpg](https://pypi.org/project/asyncpg/) | 0.32.0 | 0.32.0 | 0.32.0 | Current |
-| Examples group | [deepagents](https://pypi.org/project/deepagents/) | 0.7.44 | 0.7.44 | 0.7.44 | Current |
 | Examples group | [langchain-openai](https://pypi.org/project/langchain-openai/) | 1.8.5 | 1.8.5 | 1.8.5 | Current |
 | Examples group | [langgraph](https://pypi.org/project/langgraph/) | 1.2.25 | 1.2.25 | 1.2.25 | Current |
 | Examples group | [langgraph-swarm](https://pypi.org/project/langgraph-swarm/) | 0.1.0 | 0.1.0 | 0.1.0 | Current |
@@ -58,11 +57,23 @@ advisories against PyPI.
 ### Known development dependency conflict
 
 `google-genai` 3.7.0, the latest release, requires `tenacity>=8.2.3,<9.2.0`, while
-the core dependencies `refresh-engine` 2.0.0 and this package require
-`tenacity>=9.2.1`. Deep Agents brings in `google-genai` through
-`langchain-google-genai`, so only the `examples` group is affected. The repository's
-uv override selects tenacity 9.2.1 for development; it does not apply to downstream
-installations. The core install and every extra pass `uv pip check`.
+the core dependencies `refresh-engine` 2.0.0 and this package (whose
+`resilience` module imports `tenacity`) require `tenacity>=9.2.1`. Deep Agents
+0.7.44 requires `langchain-google-genai>=4.4.3,<5`, and `langchain-google-genai`
+4.5.4 requires `google-genai>=3.3.0`. With current stable metadata, these
+requirements cannot be satisfied together. The project does not override
+dependency metadata: Deep Agents is excluded from the managed dependency groups
+and lockfile until the upstream requirements permit a valid resolution. Its
+example and integration instructions have been removed rather than keeping an
+uninstallable path in the repository. The other core, extra, and development
+groups resolve without this conflict.
+
+`pip-audit --strict --disable-pip --no-deps` found no known vulnerabilities in
+the exported runtime requirements or in the managed development requirements.
+The core environment and each extra (`langchain`, `codemode`, `otel`, `redis`,
+`all`) pass `uv pip check` when synchronized independently. The all-groups
+environment is also checked after removing the conflicting, unmanaged
+Deep-Agents dependency.
 
 ### Compatibility review
 
@@ -72,7 +83,7 @@ installations. The core install and every extra pass `uv pip check`.
 - **refresh-engine 2.0.0 and RetrievalLoom 1.0.0:** the runtime passes their
   configuration objects through `RuntimeConfig` and `LoomRetrieverConfig`; the
   Redis, PostgreSQL, and Qdrant examples pass against live services.
-- **LangChain 1.5, Deep Agents 0.7.44, LangGraph 1.2.25, OpenAI 3.63.0:** the agent
-  examples pass against an OpenAI-compatible endpoint.
+- **LangChain 1.5, LangGraph 1.2.25, OpenAI 3.63.0:** the managed agent examples
+  pass against an OpenAI-compatible endpoint.
 - **Zensical 0.1.5, mkdocstrings-python 2.0.11, griffe-pydantic 1.3.2:** the strict
   documentation build and link validation pass.

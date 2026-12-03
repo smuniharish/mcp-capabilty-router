@@ -12,6 +12,7 @@ from pydantic import ValidationError
 from refresh_engine import RefreshMode, RefreshRequest, RefreshStatus, TagSelector, TriggerSource
 
 from mcp_capability_router import (
+    AdapterToolRequest,
     Capability,
     CapabilityNotFoundError,
     CapabilityRequest,
@@ -34,6 +35,7 @@ from mcp_capability_router import (
     ResourceTemplateRequest,
     RetrieveRequest,
     RoutedTool,
+    RoutedToolConfig,
     RouteToolsRequest,
     RuntimeClosedError,
     RuntimeConfig,
@@ -555,8 +557,15 @@ class TestOperations:
     async def test_routed_tool_descriptions_fall_back_to_title_and_name(self) -> None:
         capability = tool("crm", "lookup", title="Look up")
         async with MCPRuntime() as runtime:
-            assert RoutedTool("lookup", capability, runtime).description == "Look up"
-            untitled = RoutedTool("lookup", tool("crm", "lookup"), runtime)
+            assert (
+                RoutedTool(
+                    RoutedToolConfig(name="lookup", capability=capability, runtime=runtime)
+                ).description
+                == "Look up"
+            )
+            untitled = RoutedTool(
+                RoutedToolConfig(name="lookup", capability=tool("crm", "lookup"), runtime=runtime)
+            )
             assert untitled.description == "lookup"
 
     async def test_route_tools_prefixes_names_across_servers(self, runtime: MCPRuntime) -> None:
@@ -749,6 +758,52 @@ class TestClose:
         assert [str(error) for error in raised.value.exceptions] == ["adapter stuck"]
         assert adapter.closes == 1
 
+    async def test_a_repeated_close_reports_failures_no_caller_waited_for(self) -> None:
+        class FailingClose(FakeAdapter):
+            def __init__(self, failure: Exception | None) -> None:
+                super().__init__()
+                self.failure = failure
+                self.closing = asyncio.Event()
+                self.release = asyncio.Event()
+                self.finished = asyncio.Event()
+
+            async def close(self) -> None:
+                self.closes += 1
+                self.closing.set()
+                try:
+                    await self.release.wait()
+                    if self.failure is not None:
+                        raise self.failure
+                finally:
+                    self.finished.set()
+
+        adapters = {
+            "crm": FailingClose(OSError("crm stuck")),
+            "erp": FailingClose(None),
+            "hr": FailingClose(OSError("hr stuck")),
+        }
+        runtime = MCPRuntime()
+        for name, adapter in adapters.items():
+            await register(runtime, name, lambda adapter=adapter: adapter)
+            await runtime.connect(request(name))
+        closing = asyncio.create_task(runtime.close())
+        for adapter in adapters.values():
+            await adapter.closing.wait()
+        closing.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await closing
+        for adapter in adapters.values():
+            adapter.release.set()
+            await adapter.finished.wait()
+        with pytest.raises(ExceptionGroup) as raised:
+            await runtime.close()
+        assert sorted(str(error) for error in raised.value.exceptions) == [
+            "crm stuck",
+            "hr stuck",
+        ]
+        await runtime.close()
+        assert [adapter.closes for adapter in adapters.values()] == [1, 1, 1]
+
 
 class GatedDiscovery(FakeAdapter):
     """Blocks discovery until the test releases it, then lists or fails."""
@@ -824,10 +879,10 @@ class TestConcurrentLifecycle:
                 self.calling = asyncio.Event()
                 self.release = asyncio.Event()
 
-            async def call_tool(self, name: str, arguments: Mapping[str, Any]) -> Any:
+            async def call_tool(self, request: AdapterToolRequest) -> Any:
                 self.calling.set()
                 await self.release.wait()
-                return await super().call_tool(name, arguments)
+                return await super().call_tool(request)
 
         adapters: list[SlowCalls] = []
 

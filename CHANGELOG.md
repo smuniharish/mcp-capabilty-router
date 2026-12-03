@@ -32,8 +32,10 @@ All notable changes are recorded here using
   servers.
 - Bursts of change events from async iterables are merged into one refresh, as
   they are from queues.
-- Retrieval no longer scans the whole registry for each query, and the capabilities
-  of removed servers leave the index.
+- Server- and type-filtered retrieval avoids scanning unrelated registry entries,
+  and the capabilities of removed servers leave the index.
+- Adapter calls, candidate retrieval, registry filtering, interceptors, and cache
+  writes receive their parameters through request objects.
 - Server connections are leased, so a refresh or reconnection never closes a
   connection that a call is still using.
 - The `openai` and `pyrefly` pins are raised to 3.63.0 and 1.5.2.
@@ -42,6 +44,9 @@ All notable changes are recorded here using
 - Capability IDs are built only by the router; `Capability.capability_id`
   documents their `<server_id>:<type>:<name>` format.
 - A query whose candidates are all indexed skips reconciling the whole index.
+- The project no longer forces an incompatible Tenacity version into the
+  Deep Agents dependency tree. Its example and integration instructions are
+  removed until upstream requirements align with the runtime.
 
 ### Fixed
 
@@ -54,8 +59,16 @@ All notable changes are recorded here using
   operation, and a failed close is reported rather than repeated.
   `FastMCPAdapter.close` reports the session closed only once the client has
   exited.
-- URLs whose password contains an unencoded `/` lose their user information in
-  errors and spans.
+- URLs whose password contains an unencoded `/`, `?`, `#`, or `@` lose their user
+  information in errors and spans, and values labelled as credentials, such as
+  `Authorization: Bearer …`, `password=…`, or `"api_key": "…"`, are replaced by
+  `[redacted]`.
+- A close that fails after its caller was cancelled is reported by the next `close`
+  of the server or runtime, once, instead of being lost; several failures are
+  raised together as an `ExceptionGroup`.
+- `InMemoryRegistry.list` filtered by type, or by server and type, reads secondary
+  indexes instead of scanning every capability, so it costs time in proportion to
+  the matches.
 - The core test suite runs without the `otel` extra, because the `test` group
   includes `opentelemetry-sdk`.
 - A server whose change stream ends, or does not support notifications, is not

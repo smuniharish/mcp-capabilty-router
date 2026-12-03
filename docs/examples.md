@@ -214,16 +214,6 @@ examples/10_agent_middleware.py
 --8<--
 ```
 
-## Deep Agents
-
-Requires a chat model, as above.
-
-```python
---8<--
-examples/11_deep_agent.py
---8<--
-```
-
 ## An agent swarm
 
 Requires a chat model, as above.

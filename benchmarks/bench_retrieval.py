@@ -8,12 +8,16 @@ so its numbers measure the retriever, not a model. Set
 embedding model on smaller catalogs.
 
 With `--scale`, it measures `MCPRuntime.retrieve` end to end over 1,000 to
-100,000 capabilities, one in ten a prompt, in 50 servers: enumerating the
-registry, indexing, the median query over the whole catalog, over one server,
-and over the prompts only, the query after one capability changed, after 1% of
-them changed, and after 1% were deleted, 16 concurrent queries, and, in a
-separate run because tracing allocations slows indexing severalfold, the memory
-retained by the registry and the index. It prints the environment first.
+100,000 capabilities, one in ten a prompt, spread over 50 servers and then held
+by one server. For each catalog it reports what the registry's `list` costs
+unfiltered, by type, and by server and type; indexing; the median query over
+the whole catalog, over one server, over the prompts only, and over the prompts
+of one server; the query after one capability changed, after 1% of them
+changed, and after 1% were deleted; 16 concurrent queries; replacing 1% of the
+catalog in the registry and removing one server from it. In separate runs,
+because tracing allocations slows indexing severalfold, it measures the memory
+that the registry and the index retain, and the part of it that the registry's
+secondary indexes take. It prints the environment first.
 
 Usage:
     python benchmarks/bench_retrieval.py
@@ -38,6 +42,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from mcp_capability_router import (
+    CandidateRetrievalRequest,
     Capability,
     CapabilityType,
     Embedder,
@@ -48,20 +53,21 @@ from mcp_capability_router import (
     MCPRuntime,
     Prompt,
     RegisterServerRequest,
+    RegistryListRequest,
     RetrieveRequest,
     RuntimeConfig,
     Tool,
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Awaitable, Callable, Sequence
 
 VERBS = ("read", "write", "search", "list", "delete", "create", "update", "send")
 NOUNS = ("file", "issue", "invoice", "email", "page", "record", "branch", "image")
 QUERIES = ("search issues", "send an email", "read a file", "update the invoice")
 SIZES = (100, 1_000, 10_000)
 SCALE_SIZES = (1_000, 10_000, 50_000, 100_000)
-SERVERS = 50
+LAYOUTS = (50, 1)
 MODEL_SIZES = (100, 1_000)
 ROUNDS = 20
 
@@ -77,13 +83,15 @@ class HashEmbedder(Embedder):
         return [byte / 255 for byte in digest]
 
 
-def catalog(size: int) -> list[Capability]:
-    """Return `size` tools and prompts spread over the servers; one in ten is a prompt."""
+def catalog(size: int, servers: int = LAYOUTS[0]) -> list[Capability]:
+    """Return `size` tools and prompts spread over `servers`; one in ten is a prompt."""
     capabilities: list[Capability] = []
     for index in range(size):
         verb, noun = VERBS[index % 8], NOUNS[index // 8 % 8]
-        name, server_id = f"{verb}_{noun}_{index}", f"s{index % SERVERS}"
-        kind, label = (Prompt, "prompt") if index % 10 == 9 else (Tool, "tool")
+        name, server_id = f"{verb}_{noun}_{index}", f"s{index % servers}"
+        # Every server gets one prompt in ten, in each layout.
+        prompt = index // LAYOUTS[0] % 10 == 9
+        kind, label = (Prompt, "prompt") if prompt else (Tool, "tool")
         capabilities.append(
             kind(
                 capability_id=f"{server_id}:{label}:{name}",
@@ -122,16 +130,22 @@ async def run(embedder: Embedder | None, size: int) -> tuple[float, float, float
     retriever = LoomRetriever(LoomRetrieverConfig(embedder=embedder, max_documents=size))
     try:
         started = time.perf_counter()
-        await retriever.retrieve(QUERIES[0], candidates[:1], limit=10)
+        await retriever.retrieve(
+            CandidateRetrievalRequest(query=QUERIES[0], candidates=candidates[:1], limit=10)
+        )
         startup = time.perf_counter() - started
         started = time.perf_counter()
-        await retriever.retrieve(QUERIES[0], candidates, limit=10)
+        await retriever.retrieve(
+            CandidateRetrievalRequest(query=QUERIES[0], candidates=candidates, limit=10)
+        )
         indexing = time.perf_counter() - started
         samples = []
         for round_number in range(ROUNDS):
             query = QUERIES[round_number % len(QUERIES)]
             started = time.perf_counter()
-            await retriever.retrieve(query, candidates, limit=10)
+            await retriever.retrieve(
+                CandidateRetrievalRequest(query=query, candidates=candidates, limit=10)
+            )
             samples.append(time.perf_counter() - started)
     finally:
         await retriever.close()
@@ -163,16 +177,19 @@ def scale_runtime(candidates: Sequence[Capability]) -> tuple[InMemoryRegistry, M
 
 
 async def register_servers(
-    registry: InMemoryRegistry, runtime: MCPRuntime, capabilities: Sequence[Capability]
+    registry: InMemoryRegistry,
+    runtime: MCPRuntime,
+    capabilities: Sequence[Capability],
+    servers: int,
 ) -> None:
     await registry.upsert_many(capabilities)
-    for index in range(SERVERS):
+    for index in range(servers):
         await runtime.register(
             RegisterServerRequest(server_id=f"s{index}", adapter_factory=never_connects)
         )
 
 
-async def memory_mb(size: int) -> float:
+async def memory_mb(size: int, servers: int) -> float:
     """Measure the memory that the registry and the index of `size` capabilities retain.
 
     Tracing every allocation slows indexing severalfold, so this runs apart from
@@ -181,10 +198,10 @@ async def memory_mb(size: int) -> float:
     tracemalloc.start()
     try:
         baseline = tracemalloc.get_traced_memory()[0]
-        candidates = catalog(size)
+        candidates = catalog(size, servers)
         registry, runtime = scale_runtime(candidates)
         async with runtime:
-            await register_servers(registry, runtime, candidates)
+            await register_servers(registry, runtime, candidates, servers)
             await runtime.retrieve(RetrieveRequest(query=QUERIES[0], limit=10))
             gc.collect()
             return (tracemalloc.get_traced_memory()[0] - baseline) / 2**20
@@ -192,28 +209,72 @@ async def memory_mb(size: int) -> float:
         tracemalloc.stop()
 
 
-async def scale(size: int) -> dict[str, float]:
+async def secondary_indexes_mb(size: int, servers: int) -> float:
+    """Measure what the registry retains beyond one dictionary of its capabilities."""
+    candidates = catalog(size, servers)
+
+    async def retained(build: Callable[[], Awaitable[object]]) -> float:
+        gc.collect()
+        tracemalloc.start()
+        try:
+            baseline = tracemalloc.get_traced_memory()[0]
+            built = await build()
+            gc.collect()
+            used = tracemalloc.get_traced_memory()[0] - baseline
+        finally:
+            tracemalloc.stop()
+        del built
+        return used / 2**20
+
+    async def plain() -> object:
+        return {capability.capability_id: capability for capability in candidates}
+
+    async def registry() -> object:
+        built = InMemoryRegistry()
+        await built.upsert_many(candidates)
+        return built
+
+    return await retained(registry) - await retained(plain)
+
+
+async def timed_ms(operation: Callable[[], Awaitable[object]], rounds: int = ROUNDS) -> float:
+    samples = []
+    for _ in range(rounds):
+        started = time.perf_counter()
+        await operation()
+        samples.append(time.perf_counter() - started)
+    return median_ms(samples)
+
+
+async def scale(size: int, servers: int) -> dict[str, float]:
     """Measure `MCPRuntime.retrieve` end to end over `size` capabilities."""
-    candidates = catalog(size)
+    candidates = catalog(size, servers)
     registry, runtime = scale_runtime(candidates)
     results: dict[str, float] = {}
+    prompt = CapabilityType.PROMPT
     async with runtime:
-        await register_servers(registry, runtime, candidates)
+        await register_servers(registry, runtime, candidates, servers)
         everything = RetrieveRequest(query=QUERIES[0], limit=10)
         started = time.perf_counter()
         await runtime.retrieve(everything)
         results["index ms"] = (time.perf_counter() - started) * 1000
 
-        started = time.perf_counter()
-        for _ in range(ROUNDS):
-            await registry.list()
-        results["list ms"] = (time.perf_counter() - started) * 1000 / ROUNDS
+        results["list ms"] = await timed_ms(registry.list)
+        results["list type ms"] = await timed_ms(
+            lambda: registry.list(RegistryListRequest(type=prompt))
+        )
+        results["list srv+type ms"] = await timed_ms(
+            lambda: registry.list(RegistryListRequest(server_id="s0", type=prompt))
+        )
         results["query ms"] = await timed_queries(runtime, everything)
         results["1 server ms"] = await timed_queries(
             runtime, RetrieveRequest(query=QUERIES[1], server_id="s0", limit=10)
         )
         results["prompts ms"] = await timed_queries(
-            runtime, RetrieveRequest(query=QUERIES[2], type=CapabilityType.PROMPT, limit=10)
+            runtime, RetrieveRequest(query=QUERIES[2], type=prompt, limit=10)
+        )
+        results["srv prompts ms"] = await timed_queries(
+            runtime, RetrieveRequest(query=QUERIES[3], server_id="s0", type=prompt, limit=10)
         )
 
         first = candidates[0]
@@ -249,7 +310,19 @@ async def scale(size: int) -> dict[str, float]:
             )
         )
         results["16 concurrent ms"] = (time.perf_counter() - started) * 1000
-    results["memory MB"] = await memory_mb(size)
+
+        replaced = [
+            dataclasses.replace(capability, description=f"{capability.description} Again.")
+            for capability in candidates[3::100]
+        ]
+        started = time.perf_counter()
+        await registry.upsert_many(replaced)
+        results["upsert 1% ms"] = (time.perf_counter() - started) * 1000
+        started = time.perf_counter()
+        await registry.remove_server(f"s{servers - 1}")
+        results["remove srv ms"] = (time.perf_counter() - started) * 1000
+    results["memory MB"] = await memory_mb(size, servers)
+    results["indexes MB"] = await secondary_indexes_mb(size, servers)
     return results
 
 
@@ -257,21 +330,32 @@ async def main() -> None:
     if "--scale" in sys.argv:
         columns = (
             "list ms",
+            "list type ms",
+            "list srv+type ms",
             "index ms",
             "query ms",
             "1 server ms",
             "prompts ms",
+            "srv prompts ms",
             "1 changed ms",
             "1% changed ms",
             "1% deleted ms",
             "16 concurrent ms",
+            "upsert 1% ms",
+            "remove srv ms",
             "memory MB",
+            "indexes MB",
         )
         print(environment())
-        print(f"{'capabilities':>12} " + " ".join(f"{column:>16}" for column in columns))
-        for size in SCALE_SIZES:
-            results = await scale(size)
-            print(f"{size:>12,} " + " ".join(f"{results[column]:>16.1f}" for column in columns))
+        for servers in LAYOUTS:
+            print(f"\n{servers} server{'s' if servers > 1 else ''}")
+            print(f"{'capabilities':>12} " + " ".join(f"{column:>16}" for column in columns))
+            for size in SCALE_SIZES:
+                results = await scale(size, servers)
+                print(
+                    f"{size:>12,} " + " ".join(f"{results[column]:>16.3f}" for column in columns),
+                    flush=True,
+                )
         return
     modes: list[tuple[str, Embedder | None, tuple[int, ...]]] = [
         ("lexical", None, SIZES),

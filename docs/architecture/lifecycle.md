@@ -67,5 +67,7 @@ closed, and the errors are raised together as an exception group.
 
 Each connection closes in one operation that every caller shares. Cancelling
 `close` does not cancel that operation: the connection keeps closing, and a later
-`close` waits for it to finish and raises its error. A connection whose close
-failed is not closed again.
+`close` waits for it to finish and raises its error. If the operation fails after
+every caller waiting for it was cancelled, the failure is kept, and the next
+`close` of the server or runtime raises it once. A connection whose close failed
+is not closed again, and a connection that closed is never closed twice.

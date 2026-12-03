@@ -190,23 +190,20 @@ operation waits for. A per-server `ResiliencePolicy(rate_limiter=...)` applies t
 each attempt on that server. Interceptors can instead limit whole operations:
 
 ```python
-from collections.abc import Awaitable, Callable
 from typing import Any
 
 from aiolimiter import AsyncLimiter
 
-from mcp_capability_router import MCPRuntime, OperationContext, RuntimeConfig
+from mcp_capability_router import InterceptorRequest, MCPRuntime, RuntimeConfig
 
 LIMITS = {"search": AsyncLimiter(10, time_period=1)}
 
 
-async def limit_per_server(
-    context: OperationContext, call_next: Callable[[], Awaitable[Any]]
-) -> Any:
-    limiter = LIMITS.get(context.server_id)
+async def limit_per_server(request: InterceptorRequest) -> Any:
+    limiter = LIMITS.get(request.context.server_id)
     if limiter is not None:
         await limiter.acquire()
-    return await call_next()
+    return await request.call_next()
 
 
 runtime = MCPRuntime(RuntimeConfig(interceptors=[limit_per_server]))

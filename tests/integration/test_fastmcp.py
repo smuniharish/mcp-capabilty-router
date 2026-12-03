@@ -19,6 +19,8 @@ from pydantic import ValidationError
 from refresh_engine import RefreshMode, RefreshStatus
 
 from mcp_capability_router import (
+    AdapterPromptRequest,
+    AdapterToolRequest,
     CapabilityRequest,
     CapabilityType,
     ExecuteRequest,
@@ -33,6 +35,7 @@ from mcp_capability_router import (
     RefreshPolicy,
     RefreshServersRequest,
     RegisterServerRequest,
+    RegistryListRequest,
     ResiliencePolicy,
     Resource,
     ResourceTemplate,
@@ -97,17 +100,21 @@ class TestFastMCPAdapter:
         assert [prompt.name for prompt in prompts] == ["summarize"]
 
     async def test_calls_tools(self, adapter: FastMCPAdapter) -> None:
-        result = await adapter.call_tool("add", {"a": 2, "b": 40})
+        result = await adapter.call_tool(
+            AdapterToolRequest(name="add", arguments={"a": 2, "b": 40})
+        )
         assert isinstance(result, CallToolResult)
         assert not result.is_error
         assert (result.data, result.structured_content) == (42, {"result": 42})
         assert [block.text for block in result.content] == ["42"]  # type: ignore[union-attr]
         with pytest.raises(ToolExecutionError, match="no such record"):
-            await adapter.call_tool("fail", {"reason": "no such record"})
+            await adapter.call_tool(
+                AdapterToolRequest(name="fail", arguments={"reason": "no such record"})
+            )
         with pytest.raises(ToolExecutionError):
-            await adapter.call_tool("add", {"a": "not a number"})
+            await adapter.call_tool(AdapterToolRequest(name="add", arguments={"a": "not a number"}))
         with pytest.raises(ToolExecutionError, match="Unknown tool: 'missing'"):
-            await adapter.call_tool("missing", {})
+            await adapter.call_tool(AdapterToolRequest(name="missing", arguments={}))
 
     async def test_reads_resources_and_renders_prompts(self, adapter: FastMCPAdapter) -> None:
         [text] = await adapter.read_resource("resource://notes/readme")
@@ -116,13 +123,15 @@ class TestFastMCPAdapter:
         [blob] = await adapter.read_resource("resource://images/pixel")
         assert isinstance(blob, types.BlobResourceContents)
         assert base64.b64decode(blob.blob) == b"\x89PNG\r\n"
-        rendered = await adapter.get_prompt("summarize", {"topic": "MCP"})
+        rendered = await adapter.get_prompt(
+            AdapterPromptRequest(name="summarize", arguments={"topic": "MCP"})
+        )
         assert isinstance(rendered, types.GetPromptResult)
         assert rendered.messages[0].content.text == "Summarize MCP in a neutral tone."  # type: ignore[union-attr]
         with pytest.raises(InvalidRequestError, match="Resource not found"):
             await adapter.read_resource("resource://missing")
         with pytest.raises(InvalidRequestError, match="Unknown prompt"):
-            await adapter.get_prompt("missing", {})
+            await adapter.get_prompt(AdapterPromptRequest(name="missing", arguments={}))
 
     async def test_lists_and_reads_resource_templates(self) -> None:
         server = FastMCP("weather")
@@ -165,7 +174,7 @@ class TestFastMCPAdapter:
         adapter = FastMCPAdapter(FastMCPConfig(target=demo_server()))
         adapter._client = SimpleNamespace(call_tool=call_tool)  # type: ignore[assignment]
         with pytest.raises(ToolExecutionError) as raised:
-            await adapter.call_tool("broken", {})
+            await adapter.call_tool(AdapterToolRequest(name="broken", arguments={}))
         assert str(raised.value) == "tool 'broken' failed"
 
     async def test_passes_arguments_named_like_client_parameters(self) -> None:
@@ -179,7 +188,7 @@ class TestFastMCPAdapter:
         adapter = FastMCPAdapter(FastMCPConfig(target=server))
         await adapter.connect()
         arguments = {"config": {"replicas": 3}, "timeout": "x", "name": "n"}
-        result = await adapter.call_tool("apply", arguments)
+        result = await adapter.call_tool(AdapterToolRequest(name="apply", arguments=arguments))
         assert result.structured_content == arguments
         await adapter.close()
 
@@ -216,11 +225,13 @@ class TestFastMCPAdapter:
         adapter = FastMCPAdapter(FastMCPConfig(target=Client(server)))
         await adapter.connect()
         await adapter.list_tools()
-        await adapter.call_tool("add", {"a": 1, "b": 1})
+        await adapter.call_tool(AdapterToolRequest(name="add", arguments={"a": 1, "b": 1}))
         await adapter.close()
         await adapter.close()
         await adapter.connect()
-        message = await adapter.call_tool("add", {"a": 1, "b": 2})
+        message = await adapter.call_tool(
+            AdapterToolRequest(name="add", arguments={"a": 1, "b": 2})
+        )
         assert message.structured_content == {"result": 3}
         await adapter.close()
 
@@ -228,7 +239,12 @@ class TestFastMCPAdapter:
         adapter = FastMCPAdapter(FastMCPConfig(target=demo_server()))
         await asyncio.create_task(adapter.connect())
         results = await asyncio.gather(
-            *(adapter.call_tool("add", {"a": index, "b": index}) for index in range(5))
+            *(
+                adapter.call_tool(
+                    AdapterToolRequest(name="add", arguments={"a": index, "b": index})
+                )
+                for index in range(5)
+            )
         )
         assert [message.data for message in results] == [2 * index for index in range(5)]
         await asyncio.create_task(adapter.close())
@@ -410,7 +426,7 @@ class TestServerChanges:
         try:
             collecting = asyncio.create_task(_collect(adapter, 2))
             await asyncio.sleep(0.05)
-            await adapter.call_tool("announce", {})
+            await adapter.call_tool(AdapterToolRequest(name="announce", arguments={}))
             assert await collecting == [CapabilityType.TOOL, CapabilityType.PROMPT]
             assert handled == [
                 "ResourceUpdatedNotification",
@@ -495,6 +511,54 @@ class TestServerChanges:
             # Announcements sent before the subscription starts are not delivered.
             async with asyncio.timeout(10):
                 while await runtime.registry.get("demo:tool:added") is None:
+                    await server.notify_tools_changed()
+                    await asyncio.sleep(0.05)
+
+    async def test_announced_templates_prompts_and_removals_reach_the_registry(self) -> None:
+        server = demo_server()
+        watching = RefreshPolicy(on_register=True, on_server_change=True)
+        async with MCPRuntime() as runtime:
+            await runtime.register(
+                RegisterServerRequest(server_id="demo", target=server, refresh=watching)
+            )
+
+            @server.resource("notes://{name}", description="A note by name")
+            def note(name: str) -> str:
+                return f"note {name}"
+
+            @server.prompt(description="Draft a reply")
+            def reply(topic: str) -> str:
+                return f"Reply about {topic}."
+
+            server.local_provider.remove_tool("fail")
+
+            async def current() -> tuple[list[str], list[str], list[str]]:
+                return (
+                    [
+                        c.name
+                        for c in await runtime.registry.list(
+                            RegistryListRequest(type=CapabilityType.TOOL)
+                        )
+                    ],
+                    [
+                        c.name
+                        for c in await runtime.registry.list(
+                            RegistryListRequest(type=CapabilityType.RESOURCE_TEMPLATE)
+                        )
+                    ],
+                    [
+                        c.name
+                        for c in await runtime.registry.list(
+                            RegistryListRequest(type=CapabilityType.PROMPT)
+                        )
+                    ],
+                )
+
+            # Announcements sent before the subscription starts are not delivered.
+            async with asyncio.timeout(10):
+                while await current() != (["add"], ["note"], ["summarize", "reply"]):
+                    await server.notify_resources_changed()
+                    await server.notify_prompts_changed()
                     await server.notify_tools_changed()
                     await asyncio.sleep(0.05)
 

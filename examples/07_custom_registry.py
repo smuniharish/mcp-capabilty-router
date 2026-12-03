@@ -34,14 +34,25 @@ from refresh_engine import (
 from mcp_capability_router import (
     Capability,
     CapabilityRegistry,
-    CapabilityType,
     MCPRuntime,
     RefreshPolicy,
     RegisterServerRequest,
+    RegistryListRequest,
     RetrieveRequest,
     RuntimeConfig,
     Tool,
 )
+
+# One statement per combination of `list` filters, each answered by an index.
+LIST_STATEMENTS = {
+    (False, False): "SELECT document FROM capabilities ORDER BY id",
+    (True, False): "SELECT document FROM capabilities WHERE server_id = :server_id ORDER BY id",
+    (False, True): "SELECT document FROM capabilities WHERE type = :type ORDER BY id",
+    (True, True): (
+        "SELECT document FROM capabilities WHERE server_id = :server_id AND type = :type"
+        " ORDER BY id"
+    ),
+}
 
 
 class SQLite:
@@ -57,6 +68,9 @@ class SQLite:
         self._connection.executescript(
             "CREATE TABLE IF NOT EXISTS capabilities ("
             " id TEXT PRIMARY KEY, server_id TEXT, type TEXT, document TEXT);"
+            "CREATE INDEX IF NOT EXISTS capabilities_server_type"
+            " ON capabilities (server_id, type);"
+            "CREATE INDEX IF NOT EXISTS capabilities_type ON capabilities (type);"
             "CREATE TABLE IF NOT EXISTS refresh_state ("
             " resource_id TEXT PRIMARY KEY, state TEXT, refreshed_at TEXT);"
         )
@@ -129,14 +143,13 @@ class SQLiteRegistry(CapabilityRegistry):
         )
         return {row[0]: capability_from_json(row[1]) for row in rows}
 
-    async def list(
-        self, *, server_id: str | None = None, type: CapabilityType | None = None
-    ) -> Sequence[Capability]:
+    async def list(self, request: RegistryListRequest | None = None) -> Sequence[Capability]:
+        """List with a statement for the filters given, so that SQLite uses an index."""
+        request = request if request is not None else RegistryListRequest()
+        server_id, kind = request.server_id, request.type
+        parameters = {"server_id": server_id, "type": None if kind is None else str(kind)}
         rows = await self._database.fetch(
-            "SELECT document FROM capabilities"
-            " WHERE (:server_id IS NULL OR server_id = :server_id)"
-            " AND (:type IS NULL OR type = :type) ORDER BY id",
-            {"server_id": server_id, "type": None if type is None else str(type)},
+            LIST_STATEMENTS[server_id is not None, kind is not None], parameters
         )
         return [capability_from_json(row[0]) for row in rows]
 

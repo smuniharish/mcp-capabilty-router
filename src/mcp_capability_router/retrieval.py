@@ -45,7 +45,7 @@ from retrievalloom.contracts.models import EmbeddingModelABC, TokenizerABC
 from retrievalloom.domain.reports import IngestOutcome
 
 from ._internal.model import FrozenModel, PositiveInt, Text
-from .contracts import CapabilityRetriever
+from .contracts import CandidateRetrievalRequest, CapabilityRetriever
 from .errors import ConfigurationError
 from .models import Capability, Resource, ResourceTemplate
 
@@ -450,10 +450,12 @@ class LoomRetriever(CapabilityRetriever):
         self._tokenizer = _CapabilityTokenizer()
         self._texts: dict[str, str] = {}
         # Document IDs of the indexed capabilities, both ways, and the indexed
-        # capabilities of each server, which narrow a query's filter.
+        # capabilities of each server and type, which narrow a query's filter.
         self._ids: dict[str, str] = {}
         self._keys: dict[str, str] = {}
-        self._servers: dict[str, set[str]] = {}
+        self._groups: dict[tuple[str, str], set[str]] = {}
+        self._groups_by_server: dict[str, set[tuple[str, str]]] = {}
+        self._groups_by_type: dict[str, set[tuple[str, str]]] = {}
         # The capability object each text was computed from: the same object,
         # which a registry returns while it is unchanged, needs no new text.
         self._sources: dict[str, Capability] = {}
@@ -476,9 +478,7 @@ class LoomRetriever(CapabilityRetriever):
         """The RetrievalLoom scope that holds the capabilities."""
         return self._settings.scope
 
-    async def retrieve(
-        self, query: str, candidates: Sequence[Capability], *, limit: int
-    ) -> list[Capability]:
+    async def retrieve(self, request: CandidateRetrievalRequest) -> list[Capability]:
         """Return at most `limit` of `candidates` that match `query`, best first.
 
         Equal scores are ordered by capability ID, so rankings do not depend on
@@ -490,6 +490,7 @@ class LoomRetriever(CapabilityRetriever):
             ConfigurationError: If the engine rejects its configuration or
                 components.
         """
+        query, candidates, limit = request.query, request.candidates, request.limit
         if not candidates:
             return []
         by_id = {capability.capability_id: capability for capability in candidates}
@@ -535,7 +536,9 @@ class LoomRetriever(CapabilityRetriever):
         self._texts.clear()
         self._ids.clear()
         self._keys.clear()
-        self._servers.clear()
+        self._groups.clear()
+        self._groups_by_server.clear()
+        self._groups_by_type.clear()
         self._sources.clear()
         self._seen.clear()
         await engine.close()
@@ -555,9 +558,9 @@ class LoomRetriever(CapabilityRetriever):
         The engine checks every value of a filter against each document it
         scores, so the filter names as few values as it can: the candidates,
         the indexed capabilities that are not candidates, or the candidates'
-        servers and those of their indexed capabilities that are not candidates.
-        `indexed` counts the candidates in the index: when it counts every
-        indexed capability, the query needs no filter.
+        servers and types and those of their indexed capabilities that are not
+        candidates. `indexed` counts the candidates in the index: when it counts
+        every indexed capability, the query needs no filter.
         """
         ids = self._ids
         if not self._private:
@@ -567,20 +570,38 @@ class LoomRetriever(CapabilityRetriever):
         # Some indexed capabilities are not candidates, so `excluded` is never empty.
         excluded = self._texts.keys() - by_id.keys()
         servers = {capability.server_id for capability in by_id.values()}
-        others = [
-            key
-            for server_id in servers
-            for key in self._servers.get(server_id, ())
-            if key not in by_id
-        ]
-        partial = len(servers) < len(self._servers)
-        if partial and len(servers) + len(others) < min(len(excluded), len(by_id)):
-            clauses: list[FilterExpression] = [In(field="server_id", values=tuple(sorted(servers)))]
-            if others:
-                clauses.append(
-                    Not(clause=In(field="_id", values=tuple(ids[key] for key in others)))
-                )
-            return clauses[0] if len(clauses) == 1 else And(clauses=tuple(clauses))
+        types = {capability.type for capability in by_id.values()}
+        groups = self._groups
+        by_server, by_type = self._groups_by_server, self._groups_by_type
+        clauses: list[FilterExpression] = []
+        named = 0
+        if len(servers) < len(by_server):
+            clauses.append(In(field="server_id", values=tuple(sorted(servers))))
+            named += len(servers)
+        if len(types) < len(by_type):
+            clauses.append(In(field="type", values=tuple(sorted(types))))
+            named += len(types)
+        if clauses:
+            server_cost = sum(len(by_server.get(server_id, ())) for server_id in servers)
+            type_cost = sum(len(by_type.get(kind, ())) for kind in types)
+            selected = (
+                (group for server_id in servers for group in by_server.get(server_id, ()))
+                if server_cost <= type_cost
+                else (group for kind in types for group in by_type.get(kind, ()))
+            )
+            others = [
+                key
+                for server_id, kind in selected
+                if server_id in servers and kind in types
+                for key in groups[(server_id, kind)]
+                if key not in by_id
+            ]
+            if named + len(others) < min(len(excluded), len(by_id)):
+                if others:
+                    clauses.append(
+                        Not(clause=In(field="_id", values=tuple(ids[key] for key in others)))
+                    )
+                return clauses[0] if len(clauses) == 1 else And(clauses=tuple(clauses))
         if len(excluded) < len(by_id):
             return Not(clause=In(field="_id", values=tuple(ids[key] for key in excluded)))
         return In(field="_id", values=tuple(ids.get(key) or _document_id(key) for key in by_id))
@@ -698,7 +719,12 @@ class LoomRetriever(CapabilityRetriever):
                 document_id = _document_id(key)
                 self._ids[key] = document_id
                 self._keys[document_id] = key
-                self._servers.setdefault(indexed_capability.server_id, set()).add(key)
+                group = (indexed_capability.server_id, indexed_capability.type)
+                members = self._groups.setdefault(group, set())
+                if not members:
+                    self._groups_by_server.setdefault(group[0], set()).add(group)
+                    self._groups_by_type.setdefault(group[1], set()).add(group)
+                members.add(key)
 
     async def _evict(self, engine: RetrievalEngine) -> None:
         overflow = len(self._texts) - self._settings.max_documents
@@ -719,10 +745,19 @@ class LoomRetriever(CapabilityRetriever):
         )
         for key in keys:
             self._tokenizer.discard(self._texts.pop(key))
-            server_id = self._sources.pop(key).server_id
+            source = self._sources.pop(key)
             self._seen.pop(key, None)
             del self._keys[self._ids.pop(key)]
-            indexed = self._servers[server_id]
+            group = (source.server_id, source.type)
+            indexed = self._groups[group]
             indexed.discard(key)
             if not indexed:
-                del self._servers[server_id]
+                del self._groups[group]
+                for index, key in (
+                    (self._groups_by_server, group[0]),
+                    (self._groups_by_type, group[1]),
+                ):
+                    indexed_groups = index[key]
+                    indexed_groups.remove(group)
+                    if not indexed_groups:
+                        del index[key]

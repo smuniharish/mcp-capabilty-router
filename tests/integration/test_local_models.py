@@ -18,7 +18,13 @@ from typing import TYPE_CHECKING
 import pytest
 from retrievalloom import Components
 
-from mcp_capability_router import Embedder, LoomRetriever, LoomRetrieverConfig, Tool
+from mcp_capability_router import (
+    CandidateRetrievalRequest,
+    Embedder,
+    LoomRetriever,
+    LoomRetrieverConfig,
+    Tool,
+)
 
 if TYPE_CHECKING:
     from retrievalloom.contracts.models import RerankerABC
@@ -78,7 +84,9 @@ async def test_requests_find_tools_that_share_no_words(
     )
     try:
         for request, expected in REQUESTS.items():
-            [best] = await retriever.retrieve(request, CATALOG, limit=1)
+            [best] = await retriever.retrieve(
+                CandidateRetrievalRequest(query=request, candidates=CATALOG, limit=1)
+            )
             assert best.capability_id == expected, request
     finally:
         await retriever.close()

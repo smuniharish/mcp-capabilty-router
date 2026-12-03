@@ -19,6 +19,7 @@ from mcp import types
 from pydantic import Field, ValidationError
 
 from mcp_capability_router import (
+    CandidateRetrievalRequest,
     CapabilityRetriever,
     ConfigurationError,
     ExecuteRequest,
@@ -28,6 +29,7 @@ from mcp_capability_router import (
     RefreshPolicy,
     RegisterServerRequest,
     RoutedTool,
+    RoutedToolConfig,
     ServerConnectionError,
     Tool,
     ToolRequest,
@@ -115,7 +117,9 @@ class StubRuntime(MCPRuntime):
 
 def routed(outcome: Any, capability: Tool | None = None) -> RoutedTool:
     capability = capability or tool("s", "answer", "Answer")
-    return RoutedTool(capability.name, capability, StubRuntime(outcome))
+    return RoutedTool(
+        RoutedToolConfig(name=capability.name, capability=capability, runtime=StubRuntime(outcome))
+    )
 
 
 class TestToLangChainTool:
@@ -509,9 +513,11 @@ class TestLangChainEmbedder:
 
     async def test_powers_the_loom_retriever(self) -> None:
         retriever = LoomRetriever(LoomRetrieverConfig(embedder=LangChainEmbedder(WordEmbeddings())))
-        assert capability_ids(await retriever.retrieve("weather", catalog(), limit=1)) == [
-            "s:tool:forecast"
-        ]
+        assert capability_ids(
+            await retriever.retrieve(
+                CandidateRetrievalRequest(query="weather", candidates=catalog(), limit=1)
+            )
+        ) == ["s:tool:forecast"]
         await retriever.close()
 
 
@@ -541,34 +547,51 @@ class TestVectorStoreRetriever:
     async def test_ranks_candidates_by_similarity(self) -> None:
         embeddings = WordEmbeddings()
         retriever = vector_retriever(embeddings)
-        assert await retriever.retrieve("x", [], limit=3) == []
+        assert (
+            await retriever.retrieve(CandidateRetrievalRequest(query="x", candidates=[], limit=3))
+            == []
+        )
         assert embeddings.queries == []
-        ranked = await retriever.retrieve("read a file", catalog(), limit=2)
+        ranked = await retriever.retrieve(
+            CandidateRetrievalRequest(query="read a file", candidates=catalog(), limit=2)
+        )
         assert capability_ids(ranked)[0] == "s:tool:read_file"
         assert len(ranked) == 2
 
     async def test_only_current_candidates_are_returned(self) -> None:
         retriever = vector_retriever(WordEmbeddings())
-        await retriever.retrieve("email", catalog(), limit=3)
+        await retriever.retrieve(
+            CandidateRetrievalRequest(query="email", candidates=catalog(), limit=3)
+        )
         notes = [resource("s", "resource://notes", "notes", tags=frozenset({"read"}))]
-        assert capability_ids(await retriever.retrieve("email", notes, limit=3)) == [
-            "s:resource:resource://notes"
-        ]
+        assert capability_ids(
+            await retriever.retrieve(
+                CandidateRetrievalRequest(query="email", candidates=notes, limit=3)
+            )
+        ) == ["s:resource:resource://notes"]
 
     async def test_capabilities_are_embedded_once_until_they_change(self) -> None:
         embeddings = WordEmbeddings()
         retriever = vector_retriever(embeddings)
-        await retriever.retrieve("weather", catalog(), limit=1)
-        await retriever.retrieve("email", catalog(), limit=1)
+        await retriever.retrieve(
+            CandidateRetrievalRequest(query="weather", candidates=catalog(), limit=1)
+        )
+        await retriever.retrieve(
+            CandidateRetrievalRequest(query="email", candidates=catalog(), limit=1)
+        )
         assert len(embeddings.documents) == 3
         changed = [*catalog()[:2], tool("s", "forecast", "Weather forecast for a city")]
-        await retriever.retrieve("weather", changed, limit=1)
+        await retriever.retrieve(
+            CandidateRetrievalRequest(query="weather", candidates=changed, limit=1)
+        )
         assert len(embeddings.documents) == 4
 
     async def test_reranker_reorders_the_fetched_matches(self) -> None:
         reranker = ReverseReranker()
         retriever = vector_retriever(WordEmbeddings(), reranker=reranker, fetch_k=3)
-        ranked = await retriever.retrieve("read a file", catalog(), limit=1)
+        ranked = await retriever.retrieve(
+            CandidateRetrievalRequest(query="read a file", candidates=catalog(), limit=1)
+        )
         assert reranker.received[-1] == 3
         assert capability_ids(ranked) != ["s:tool:read_file"]
 
@@ -576,13 +599,24 @@ class TestVectorStoreRetriever:
         embeddings = WordEmbeddings()
         retriever = vector_retriever(embeddings, max_documents=2)
         first, second, third = catalog()
-        await retriever.retrieve("x", [first, second], limit=2)
-        await retriever.retrieve("x", [third], limit=1)
+        await retriever.retrieve(
+            CandidateRetrievalRequest(query="x", candidates=[first, second], limit=2)
+        )
+        await retriever.retrieve(CandidateRetrievalRequest(query="x", candidates=[third], limit=1))
         assert set(retriever._texts) == {second.capability_id, third.capability_id}
-        await retriever.retrieve("read", [first], limit=1)
+        await retriever.retrieve(
+            CandidateRetrievalRequest(query="read", candidates=[first], limit=1)
+        )
         assert len(embeddings.documents) == 4
         crowded = vector_retriever(WordEmbeddings(), max_documents=1)
-        assert len(await crowded.retrieve("x", catalog(), limit=3)) == 3
+        assert (
+            len(
+                await crowded.retrieve(
+                    CandidateRetrievalRequest(query="x", candidates=catalog(), limit=3)
+                )
+            )
+            == 3
+        )
         assert len(crowded._texts) == 3
 
     async def test_failed_embedding_calls_leave_the_retriever_consistent(self) -> None:
@@ -591,13 +625,19 @@ class TestVectorStoreRetriever:
         retriever = vector_retriever(embeddings, max_documents=1)
         first, second, third = catalog()
         with pytest.raises(ConnectionError, match="rate limited"):
-            await retriever.retrieve("read", [first], limit=1)
+            await retriever.retrieve(
+                CandidateRetrievalRequest(query="read", candidates=[first], limit=1)
+            )
         assert retriever._seen == {}
         for _ in range(2):
-            ranked = await retriever.retrieve("email", [second, third], limit=1)
+            ranked = await retriever.retrieve(
+                CandidateRetrievalRequest(query="email", candidates=[second, third], limit=1)
+            )
             assert capability_ids(ranked) == ["s:tool:send_email"]
         assert set(retriever._texts) == set(retriever._seen)
-        ranked = await retriever.retrieve("read", [first], limit=1)
+        ranked = await retriever.retrieve(
+            CandidateRetrievalRequest(query="read", candidates=[first], limit=1)
+        )
         assert capability_ids(ranked) == ["s:tool:read_file"]
 
     async def test_forget_deletes_vectors_and_unchanged_objects_are_not_re_embedded(
@@ -606,14 +646,16 @@ class TestVectorStoreRetriever:
         embeddings = WordEmbeddings()
         retriever = vector_retriever(embeddings)
         items = catalog()
-        await retriever.retrieve("read", items, limit=1)
-        await retriever.retrieve("email", items, limit=1)
+        await retriever.retrieve(CandidateRetrievalRequest(query="read", candidates=items, limit=1))
+        await retriever.retrieve(
+            CandidateRetrievalRequest(query="email", candidates=items, limit=1)
+        )
         assert len(embeddings.documents) == 3
         await retriever.forget(["s:tool:read_file", "missing:tool:x"])
         await retriever.forget([])
         assert "s:tool:read_file" not in retriever._texts
         assert await retriever.vector_store.aget_by_ids(["s:tool:read_file"]) == []
-        await retriever.retrieve("read", items, limit=1)
+        await retriever.retrieve(CandidateRetrievalRequest(query="read", candidates=items, limit=1))
         assert len(embeddings.documents) == 4
 
 
@@ -658,28 +700,44 @@ class TestPersistentVectorStores:
         embeddings = WordEmbeddings()
         store = ExternalStore(embeddings)
         first = vector_retriever(vector_store=store)
-        assert (await first.retrieve("send email", catalog(), limit=1))[0].name == "send_email"
+        assert (
+            await first.retrieve(
+                CandidateRetrievalRequest(query="send email", candidates=catalog(), limit=1)
+            )
+        )[0].name == "send_email"
         embedded = len(embeddings.documents)
         second = vector_retriever(vector_store=store)
-        assert (await second.retrieve("read file", catalog(), limit=1))[0].name == "read_file"
+        assert (
+            await second.retrieve(
+                CandidateRetrievalRequest(query="read file", candidates=catalog(), limit=1)
+            )
+        )[0].name == "read_file"
         assert len(embeddings.documents) == embedded
 
     async def test_stores_without_lookups_re_embed(self) -> None:
         embeddings = WordEmbeddings()
         store = ExternalStore(embeddings, lookups=False)
-        await vector_retriever(vector_store=store).retrieve("notes", catalog(), limit=1)
+        await vector_retriever(vector_store=store).retrieve(
+            CandidateRetrievalRequest(query="notes", candidates=catalog(), limit=1)
+        )
         embedded = len(embeddings.documents)
-        await vector_retriever(vector_store=store).retrieve("notes", catalog(), limit=1)
+        await vector_retriever(vector_store=store).retrieve(
+            CandidateRetrievalRequest(query="notes", candidates=catalog(), limit=1)
+        )
         assert len(embeddings.documents) == 2 * embedded
 
     async def test_searches_widen_until_enough_candidates_match(self) -> None:
         store = ExternalStore(WordEmbeddings())
         retriever = vector_retriever(vector_store=store)
         others = [tool("other", f"weather_{index}", "weather forecast") for index in range(60)]
-        await retriever.retrieve("weather", others, limit=1)
+        await retriever.retrieve(
+            CandidateRetrievalRequest(query="weather", candidates=others, limit=1)
+        )
         wanted = catalog()
         store.searches.clear()
-        found = await retriever.retrieve("weather forecast", wanted, limit=2)
+        found = await retriever.retrieve(
+            CandidateRetrievalRequest(query="weather forecast", candidates=wanted, limit=2)
+        )
         assert {capability.server_id for capability in found} <= {"s"}
         assert len(found) == 2
         assert len(store.searches) > 1

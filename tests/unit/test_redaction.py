@@ -31,7 +31,7 @@ from mcp_capability_router import (
     ServerConnectionError,
     ServerRequest,
 )
-from mcp_capability_router._internal.translation import redact_urls, translate_error
+from mcp_capability_router._internal.translation import redact_secrets, translate_error
 from tests.support import FakeAdapter, mcp_resource
 
 if TYPE_CHECKING:
@@ -97,24 +97,51 @@ class TestRepresentations:
         )
 
 
-class TestUrls:
+class TestMessages:
     @pytest.mark.parametrize(
         "url",
         [
             URL,
             f"https://admin:{PASSWORD}/{TOKEN}@mcp.example.com/mcp",
+            f"https://admin:{PASSWORD}/x#y?{TOKEN}@mcp.example.com/mcp",
+            f"https://admin:{PASSWORD}@{TOKEN}@mcp.example.com/mcp",
             f"'https://{TOKEN}@mcp.example.com:8443/mcp'",
             f"wss://mcp.example.com/mcp?a=1&api_key={TOKEN}",
         ],
     )
     def test_messages_keep_the_host_but_no_credentials(self, url: str) -> None:
-        redacted = redact_urls(f"request to {url} failed")
+        redacted = redact_secrets(f"request to {url} failed")
         assert "mcp.example.com" in redacted
         assert_hidden(redacted)
 
     def test_queries_with_at_signs_keep_the_host(self) -> None:
-        redacted = redact_urls(f"https://mcp.example.com/x?email=a@b.com&token={TOKEN}")
+        redacted = redact_secrets(f"https://mcp.example.com/x?email=a@b.com&token={TOKEN}")
         assert redacted == "https://mcp.example.com/x"
+
+    @pytest.mark.parametrize(
+        "url",
+        ["https://example.com/users/@alice", "file:///notes/a@b.txt", "https://[::1]:8080/mcp"],
+    )
+    def test_ordinary_urls_are_unchanged(self, url: str) -> None:
+        assert redact_secrets(url) == url
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            f"Authorization: Bearer {TOKEN}",
+            f"authorization=Basic {TOKEN}",
+            f"rejected bearer {TOKEN} for crm",
+            f"password={PASSWORD}; retrying",
+            f"{{'X-Api-Key': '{TOKEN}', 'client_secret': \"{CLIENT_SECRET}\"}}",
+            f"PGPASSWORD={PASSWORD}",
+        ],
+    )
+    def test_labelled_credentials_are_hidden(self, text: str) -> None:
+        assert_hidden(redact_secrets(text))
+
+    def test_prose_is_unchanged(self) -> None:
+        text = "a basic example: the token expired, check passwords; max_tokens=5"
+        assert redact_secrets(text) == text
 
 
 class TestValidationErrors:

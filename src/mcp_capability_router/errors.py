@@ -8,6 +8,7 @@ the circuit breaker of the server.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -43,6 +44,14 @@ class RuntimeClosedError(MCPCapabilityRouterError, RuntimeError):
     """The runtime was used after it was closed."""
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RefreshFailure:
+    """The message and refresh result associated with a failed refresh."""
+
+    message: str
+    result: RefreshResult
+
+
 class RefreshError(MCPCapabilityRouterError):
     """A refresh failed as a whole.
 
@@ -53,10 +62,10 @@ class RefreshError(MCPCapabilityRouterError):
         result: The failed refresh result, including its issues.
     """
 
-    def __init__(self, message: str, result: RefreshResult) -> None:
-        """Create the error for a failed `result`."""
-        super().__init__(message)
-        self.result = result
+    def __init__(self, failure: RefreshFailure) -> None:
+        """Create the error for a failed refresh."""
+        super().__init__(failure.message)
+        self.result = failure.result
 
 
 class CircuitOpenError(MCPCapabilityRouterError):

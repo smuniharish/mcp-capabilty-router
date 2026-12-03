@@ -141,7 +141,12 @@ from typing import Any
 
 from mcp import types
 
-from mcp_capability_router import MCPAdapter, RegisterServerRequest
+from mcp_capability_router import (
+    AdapterPromptRequest,
+    AdapterToolRequest,
+    MCPAdapter,
+    RegisterServerRequest,
+)
 
 
 class CatalogAdapter(MCPAdapter):
@@ -173,13 +178,13 @@ class CatalogAdapter(MCPAdapter):
     async def list_prompts(self) -> list[types.Prompt]:
         return []
 
-    async def call_tool(self, name: str, arguments: Mapping[str, Any]) -> Any:
-        return {"sku": arguments["sku"], "in_stock": True}
+    async def call_tool(self, request: AdapterToolRequest) -> Any:
+        return {"sku": request.arguments["sku"], "in_stock": True}
 
     async def read_resource(self, uri: str) -> Any:
         raise NotImplementedError
 
-    async def get_prompt(self, name: str, arguments: Mapping[str, str]) -> Any:
+    async def get_prompt(self, request: AdapterPromptRequest) -> Any:
         raise NotImplementedError
 
 
@@ -210,16 +215,20 @@ with an adapter factory. Its constructor takes a `FastMCPConfig` with the `targe
 the `client_options`:
 
 ```python
-from collections.abc import Mapping
 from typing import Any
 
-from mcp_capability_router import FastMCPAdapter, FastMCPConfig, RegisterServerRequest
+from mcp_capability_router import (
+    AdapterToolRequest,
+    FastMCPAdapter,
+    FastMCPConfig,
+    RegisterServerRequest,
+)
 
 
 class AuditedAdapter(FastMCPAdapter):
-    async def call_tool(self, name: str, arguments: Mapping[str, Any]) -> Any:
-        print(f"calling {name}")
-        return await super().call_tool(name, arguments)
+    async def call_tool(self, request: AdapterToolRequest) -> Any:
+        print(f"calling {request.name}")
+        return await super().call_tool(request)
 
 
 config = FastMCPConfig(target="https://docs.example.com/mcp", client_options={"timeout": 30})

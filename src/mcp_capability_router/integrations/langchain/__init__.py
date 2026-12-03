@@ -57,7 +57,7 @@ from mcp.types import (
 from pydantic import InstanceOf, model_validator
 
 from ..._internal.model import Flag, FrozenModel, PositiveInt, ServerId
-from ...contracts import CapabilityRetriever
+from ...contracts import CandidateRetrievalRequest, CapabilityRetriever
 from ...errors import ConfigurationError, InvalidRequestError, MCPCapabilityRouterError
 from ...inputs import ResolveToolRequest, RouteToolsRequest, ToolFilter
 from ...retrieval import Embedder, document_text
@@ -479,10 +479,9 @@ class VectorStoreRetriever(CapabilityRetriever):
         """The vector store that holds the capability vectors."""
         return self._store
 
-    async def retrieve(
-        self, query: str, candidates: Sequence[Capability], *, limit: int
-    ) -> list[Capability]:
+    async def retrieve(self, request: CandidateRetrievalRequest) -> list[Capability]:
         """Return at most `limit` of `candidates`, most similar to `query` first."""
+        query, candidates, limit = request.query, request.candidates, request.limit
         if not candidates:
             return []
         await self._index(candidates)

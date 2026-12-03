@@ -19,9 +19,9 @@ from opentelemetry.trace import SpanKind, Status, StatusCode, Tracer, TracerProv
 from pydantic import TypeAdapter
 
 from ._internal.model import Flag, FrozenModel
-from ._internal.translation import redact_urls
+from ._internal.translation import redact_secrets
 from ._internal.version import VERSION
-from .contracts import CallNext, Interceptor, Operation, OperationContext
+from .contracts import Interceptor, InterceptorRequest, Operation
 from .models import Prompt, Resource, ResourceTemplate, Tool
 
 __all__ = [
@@ -137,8 +137,9 @@ class OpenTelemetryInterceptor(Interceptor):
         """The configuration of the interceptor."""
         return self._config
 
-    async def __call__(self, context: OperationContext, call_next: CallNext, /) -> Any:
+    async def __call__(self, request: InterceptorRequest, /) -> Any:
         """Run the operation inside a span."""
+        context, call_next = request.context, request.call_next
         method = _METHODS[context.operation]
         attributes: dict[str, str] = {
             "mcp.method.name": method,
@@ -156,7 +157,7 @@ class OpenTelemetryInterceptor(Interceptor):
             target = capability.name
         elif isinstance(capability, Resource):
             # Servers may put credentials in the user information or query of a URI.
-            attributes["mcp.resource.uri"] = redact_urls(capability.uri)
+            attributes["mcp.resource.uri"] = redact_secrets(capability.uri)
             target = attributes["mcp.resource.uri"]
         elif isinstance(capability, ResourceTemplate):
             # The template, not the URI it expands to, which may carry the values
@@ -164,7 +165,7 @@ class OpenTelemetryInterceptor(Interceptor):
             attributes["mcp_capability_router.resource.uri_template"] = capability.uri_template
             target = capability.uri_template
         if capability is not None:
-            attributes["mcp_capability_router.capability_id"] = redact_urls(
+            attributes["mcp_capability_router.capability_id"] = redact_secrets(
                 capability.capability_id
             )
         with self._tracer.start_as_current_span(
@@ -185,13 +186,13 @@ class OpenTelemetryInterceptor(Interceptor):
                 result = await call_next()
             except BaseException as error:
                 span.set_attribute("error.type", type(error).__qualname__)
-                message = redact_urls(str(error))
+                message = redact_secrets(str(error))
                 stacktrace = "".join(traceback.format_exception(error))
                 span.record_exception(
                     error,
                     attributes={
                         "exception.message": message,
-                        "exception.stacktrace": redact_urls(stacktrace),
+                        "exception.stacktrace": redact_secrets(stacktrace),
                     },
                 )
                 span.set_status(Status(StatusCode.ERROR, message or None))

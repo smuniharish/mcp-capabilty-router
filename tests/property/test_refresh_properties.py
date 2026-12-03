@@ -13,6 +13,7 @@ from mcp_capability_router import (
     MCPRuntime,
     RefreshServersRequest,
     RegisterServerRequest,
+    RegistryListRequest,
     RuntimeConfig,
     ServerRequest,
 )
@@ -49,7 +50,7 @@ def test_refreshes_converge_the_registry_to_the_server(
                     await runtime.unregister(server)
                     await runtime.register(registration)
                 await runtime.refresh(RefreshServersRequest(server_ids=("s",), mode=mode))
-                stored = await registry.list(server_id="s")
+                stored = await registry.list(RegistryListRequest(server_id="s"))
                 assert {item.name: item.description for item in stored} == catalog
                 assert await registry.get("other:tool:keep") is not None
 

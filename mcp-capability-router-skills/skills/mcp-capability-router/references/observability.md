@@ -62,7 +62,8 @@ Each operation records one client span, such as `tools/call search_docs`, with s
 `mcp_capability_router`. Tool arguments and results may contain sensitive data, so
 they are not recorded by default. Set `OpenTelemetryConfig(capture_tool_content=True)`
 to record them as JSON in `gen_ai.tool.call.arguments` and `gen_ai.tool.call.result`.
-Exception messages on spans are redacted of credentials in URLs. This does not
+Exception messages on spans are redacted of credentials in URLs and of values labelled
+as credentials, such as `Bearer` tokens. This does not
 control FastMCP, remote servers, or other instrumentation. Prompt arguments and resource contents are
 not captured by the router.
 

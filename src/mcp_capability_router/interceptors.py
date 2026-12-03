@@ -10,16 +10,33 @@ import time
 from abc import ABC, abstractmethod
 from collections import OrderedDict
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from typing import Any
 
 from fastmcp.client.client import CallToolResult
 from pydantic import TypeAdapter
 
 from ._internal.model import FrozenModel, PositiveInt, PositiveSeconds
-from .contracts import CallNext, Interceptor, Operation, OperationContext
+from .contracts import Interceptor, InterceptorRequest, Operation, OperationContext
 from .models import Tool
 
 _MAX_ENTRIES: TypeAdapter[int] = TypeAdapter(PositiveInt)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CacheSetRequest:
+    """A cache key, value, and time to live in seconds."""
+
+    key: str
+    value: Any = field(repr=False)
+    ttl: float
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class InMemoryResultCacheStoreConfig:
+    """Configuration of an in-memory result cache store."""
+
+    max_entries: int = 1024
 
 
 class ResultCacheStore(ABC):
@@ -35,8 +52,8 @@ class ResultCacheStore(ABC):
         """Return the unexpired result stored under `key`, or `None`."""
 
     @abstractmethod
-    async def set(self, key: str, value: Any, ttl: float) -> None:
-        """Store `value` under `key` for `ttl` seconds."""
+    async def set(self, request: CacheSetRequest) -> None:
+        """Store the requested value for its time to live."""
 
     @abstractmethod
     async def clear(self, prefix: str = "") -> None:
@@ -49,13 +66,14 @@ class ResultCacheStore(ABC):
 class InMemoryResultCacheStore(ResultCacheStore):
     """Keeps cached results in memory, evicting the least recently used first."""
 
-    def __init__(self, max_entries: int = 1024) -> None:
+    def __init__(self, config: InMemoryResultCacheStoreConfig | None = None) -> None:
         """Create a store of at most `max_entries` results.
 
         Raises:
             pydantic.ValidationError: If `max_entries` is not a positive integer.
         """
-        self._max_entries = _MAX_ENTRIES.validate_python(max_entries)
+        config = config if config is not None else InMemoryResultCacheStoreConfig()
+        self._max_entries = _MAX_ENTRIES.validate_python(config.max_entries)
         self._entries: OrderedDict[str, tuple[float, Any]] = OrderedDict()
 
     def __len__(self) -> int:
@@ -74,8 +92,9 @@ class InMemoryResultCacheStore(ResultCacheStore):
         self._entries.move_to_end(key)
         return value
 
-    async def set(self, key: str, value: Any, ttl: float) -> None:
+    async def set(self, request: CacheSetRequest) -> None:
         """Store `value` under `key` for `ttl` seconds."""
+        key, value, ttl = request.key, request.value, request.ttl
         self._entries[key] = (time.monotonic() + ttl, value)
         self._entries.move_to_end(key)
         while len(self._entries) > self._max_entries:
@@ -182,8 +201,9 @@ class ToolResultCache(Interceptor):
         """Drop the cached results of one server, or of every server."""
         await self._store.clear(f"{server_id}:" if server_id is not None else "")
 
-    async def __call__(self, context: OperationContext, call_next: CallNext, /) -> Any:
+    async def __call__(self, request: InterceptorRequest, /) -> Any:
         """Return the cached result of the call, or make the call and cache it."""
+        context, call_next = request.context, request.call_next
         key = self._key(context)
         if key is None:
             return await call_next()
@@ -214,7 +234,7 @@ class ToolResultCache(Interceptor):
         else:
             future.set_result(result)
             if result is not None:
-                await self._store.set(key, _fresh(result), self._ttl)
+                await self._store.set(CacheSetRequest(key=key, value=_fresh(result), ttl=self._ttl))
             return result
         finally:
             del self._pending[key]
