@@ -11,6 +11,7 @@ from hypothesis import strategies as st
 from mcp.shared.exceptions import MCPError
 
 from mcp_capability_router import (
+    TRANSIENT_FAILURES,
     DiscoveryError,
     FailureCategory,
     ServerError,
@@ -35,14 +36,6 @@ ROUTER_ERRORS = [
     and issubclass(value, errors.MCPCapabilityRouterError)
     and value is not errors.RefreshError
 ]
-NOT_RETRYABLE = {
-    FailureCategory.AUTHENTICATION_FAILURE,
-    FailureCategory.AUTHORIZATION_FAILURE,
-    FailureCategory.CAPABILITY_NOT_FOUND,
-    FailureCategory.INVALID_REQUEST,
-    FailureCategory.PROTOCOL_FAILURE,
-    FailureCategory.TOOL_EXECUTION_FAILURE,
-}
 EXCEPTIONS = st.sampled_from(
     [*ROUTER_ERRORS, ValueError, KeyError, ConnectionError, TimeoutError, OSError]
 ).map(lambda kind: kind("message"))
@@ -53,7 +46,7 @@ SERVER_IDS = st.from_regex(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", fullmatch=True)
 def test_retryability_follows_the_category(error: Exception) -> None:
     category = categorize_failure(error)
     assert isinstance(category, FailureCategory)
-    assert is_retryable(error) is (category not in NOT_RETRYABLE)
+    assert is_retryable(error) is (category in TRANSIENT_FAILURES)
 
 
 @given(st.sampled_from([asyncio.CancelledError, KeyboardInterrupt, SystemExit]))

@@ -25,6 +25,11 @@ def mcp_resource(uri: str, name: str, description: str = "", **fields: Any) -> t
     return types.Resource(uri=uri, name=name, description=description, **fields)
 
 
+def mcp_template(uri_template: str, name: str, **fields: Any) -> types.ResourceTemplate:
+    """Build an MCP resource template definition."""
+    return types.ResourceTemplate(uri_template=uri_template, name=name, **fields)
+
+
 def mcp_prompt(name: str, description: str = "", **fields: Any) -> types.Prompt:
     """Build an MCP prompt definition."""
     return types.Prompt(name=name, description=description, **fields)
@@ -74,10 +79,12 @@ class FakeAdapter(MCPAdapter):
         tools: Sequence[types.Tool] = (),
         resources: Sequence[types.Resource] = (),
         prompts: Sequence[types.Prompt] = (),
+        templates: Sequence[types.ResourceTemplate] = (),
     ) -> None:
         self.tools = list(tools)
         self.resources = list(resources)
         self.prompts = list(prompts)
+        self.templates = list(templates)
         self.failures: dict[str, list[BaseException]] = {}
         self.calls: list[tuple[str, Any]] = []
         self.connects = 0
@@ -107,6 +114,10 @@ class FakeAdapter(MCPAdapter):
     async def list_resources(self) -> list[types.Resource]:
         await self._step("list_resources")
         return list(self.resources)
+
+    async def list_resource_templates(self) -> list[types.ResourceTemplate]:
+        await self._step("list_resource_templates")
+        return list(self.templates)
 
     async def list_prompts(self) -> list[types.Prompt]:
         await self._step("list_prompts")

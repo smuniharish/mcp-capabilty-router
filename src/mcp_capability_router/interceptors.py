@@ -94,6 +94,22 @@ def _read_only(tool: Tool) -> bool:
     return tool.read_only
 
 
+def caller_partition(context: OperationContext) -> str:  # noqa: ARG001
+    """Return the identity of the MCP client whose request is being served.
+
+    The default partition of `ToolResultCache`: inside a request to an
+    authenticated FastMCP server, such as the gateway, it is the client ID,
+    subject, and scopes of the caller's access token; elsewhere it is empty, so
+    every call shares one partition.
+    """
+    from fastmcp.server.dependencies import get_access_token
+
+    token = get_access_token()
+    if token is None:
+        return ""
+    return "\0".join((token.client_id, token.subject or "", *sorted(token.scopes)))
+
+
 class ToolResultCacheConfig(FrozenModel):
     """How `ToolResultCache` caches tool results.
 
@@ -110,14 +126,25 @@ class ToolResultCacheConfig(FrozenModel):
     cacheable: Callable[[Tool], bool] | None = None
     """Selects the tools whose results are cached; the read-only tools when `None`."""
 
+    partition: Callable[[OperationContext], str] | None = None
+    """Returns the security context of a call, such as a tenant or user ID.
+
+    Results are shared only between calls of the same partition, so one caller
+    never receives a result fetched with another caller's permissions. When
+    `None`, `caller_partition` separates the callers of an authenticated gateway.
+    """
+
 
 class ToolResultCache(Interceptor):
     """Caches the results of read-only tool calls.
 
     A call is cached when its tool is selected by `cacheable`, by default the
     tools whose server marks them `readOnlyHint`, and its arguments serialize to
-    JSON. Identical calls, the same tool and the same arguments, return the cached
-    result until it expires; concurrent identical calls share one server call.
+    JSON. Identical calls, the same tool and the same arguments in the same
+    partition, return the cached result until it expires; concurrent identical
+    calls share one server call. The partition keeps the results of different
+    security contexts apart; by default each authenticated gateway caller has its
+    own.
     Errors and `None` results are not cached. Every caller receives its own copy
     of a cached `CallToolResult`, so changing one never changes the cache.
 
@@ -138,6 +165,7 @@ class ToolResultCache(Interceptor):
         self._ttl = config.ttl
         self._store = config.store if config.store is not None else InMemoryResultCacheStore()
         self._cacheable = config.cacheable if config.cacheable is not None else _read_only
+        self._partition = config.partition if config.partition is not None else caller_partition
         self._pending: dict[str, asyncio.Future[Any]] = {}
 
     @property
@@ -205,7 +233,8 @@ class ToolResultCache(Interceptor):
             )
         except (TypeError, ValueError):
             return None
-        digest = hashlib.sha256(arguments.encode()).hexdigest()
+        partition = self._partition(context)
+        digest = hashlib.sha256(f"{partition}\0{arguments}".encode()).hexdigest()
         return f"{tool.server_id}:{tool.capability_id}:{digest}"
 
 

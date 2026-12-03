@@ -15,7 +15,7 @@ from refresh_engine import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Sequence
+    from collections.abc import Awaitable, Callable, Collection, Sequence
 
     from ..contracts import CapabilityRegistry
     from ..models import Capability
@@ -86,9 +86,14 @@ class CapabilitySource(ResourceSource):
 class RegistryOperation(RefreshOperation):
     """Applies refresh-engine plans to a capability registry."""
 
-    def __init__(self, registry: CapabilityRegistry) -> None:
-        """Create an operation that writes to `registry`."""
+    def __init__(
+        self,
+        registry: CapabilityRegistry,
+        forget: Callable[[Collection[str]], Awaitable[None]],
+    ) -> None:
+        """Create an operation that writes to `registry` and reports removals to `forget`."""
         self._registry = registry
+        self._forget = forget
 
     async def __call__(
         self,
@@ -101,6 +106,7 @@ class RegistryOperation(RefreshOperation):
         """Store or remove the capability of `resource`."""
         if action is PlanAction.DELETE:
             await self._registry.remove(resource.resource_id)
+            await self._forget((resource.resource_id,))
             return
         if snapshot is None:
             msg = f"refresh of {resource.resource_id!r} received no snapshot"

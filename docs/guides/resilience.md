@@ -106,25 +106,29 @@ AuthenticationError: authentication_failure, retryable=False
 ToolExecutionError: tool_execution_failure, retryable=False
 ```
 
-| Category | Raised as | Retried |
-| --- | --- | --- |
-| `connection_failure` | `ServerConnectionError`, `ConnectionError` | Yes |
-| `timeout` | `TimeoutError` | Yes |
-| `server_unavailable` | `ServerUnavailableError` | Yes |
-| `rate_limited` | `RateLimitError` | Yes |
-| `resource_read_failure` | `ResourceReadError` | Yes |
-| `prompt_retrieval_failure` | `PromptRetrievalError` | Yes |
-| `unknown` | Any other exception | Yes |
-| `authentication_failure` | `AuthenticationError` | No |
-| `authorization_failure` | `AuthorizationError` | No |
-| `invalid_request` | `InvalidRequestError`, `ConfigurationError`, `ServerNotFoundError`, `CapabilityTypeError`, `RuntimeClosedError` | No |
-| `capability_not_found` | `CapabilityNotFoundError` | No |
-| `protocol_failure` | `ProtocolError`, `DiscoveryError` | No |
-| `tool_execution_failure` | `ToolExecutionError` | No |
+| Category | Raised as | Retried | Opens the circuit |
+| --- | --- | --- | --- |
+| `connection_failure` | `ServerConnectionError`, `ConnectionError` | Yes | Yes |
+| `timeout` | `TimeoutError` | Yes | Yes |
+| `server_unavailable` | `ServerUnavailableError` | Yes | Yes |
+| `rate_limited` | `RateLimitError` | Yes | Yes |
+| `unknown` | Any other exception | No | Yes |
+| `resource_read_failure` | `ResourceReadError` | No | No |
+| `prompt_retrieval_failure` | `PromptRetrievalError` | No | No |
+| `authentication_failure` | `AuthenticationError` | No | No |
+| `authorization_failure` | `AuthorizationError` | No | No |
+| `invalid_request` | `InvalidRequestError`, `ConfigurationError`, `ServerNotFoundError`, `CapabilityTypeError`, `RuntimeClosedError` | No | No |
+| `capability_not_found` | `CapabilityNotFoundError` | No | No |
+| `protocol_failure` | `ProtocolError`, `DiscoveryError` | No | No |
+| `tool_execution_failure` | `ToolExecutionError` | No | No |
 
-Failures that are retried also count toward the circuit breaker. Repeating a rejected
-request fails the same way, and a tool may have side effects, so the other failures
-are never retried. They also prove that the server answered, so they never open a
+Only the transient categories, `TRANSIENT_FAILURES`, are retried: another attempt
+can succeed once the connection, the server, or its rate limit recovers. Repeating
+any other request fails the same way, and a tool may have side effects. An
+unrecognized exception is not retried either, because nothing says another attempt
+would help, but it counts toward the circuit breaker together with the transient
+failures, so a server that keeps failing in unexpected ways is taken out of
+rotation. The other failures prove that the server answered, so they never open a
 circuit. Cancellation is never retried and never counted.
 
 `FastMCPAdapter` translates FastMCP, MCP, and HTTP errors into these exceptions: for
@@ -173,8 +177,8 @@ are discarded when it is unregistered.
 
 Two behaviors come from purgatory and are worth knowing:
 
-- An operation that ends without a failure that counts — a success, a
-  non-retryable failure, or a cancellation — resets the count of consecutive
+- An operation that ends without a failure that counts — a success, a failure
+  the server answered, or a cancellation — resets the count of consecutive
   failures.
 - After the open period, every operation that arrives before the first trial call
   finishes is admitted as a trial call.

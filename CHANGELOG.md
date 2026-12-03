@@ -6,6 +6,42 @@ All notable changes are recorded here using
 
 ## Unreleased
 
+### Added
+
+- `RefreshPolicy(on_server_change=True)` refreshes a server when it announces a
+  changed list of tools, resources, or prompts, through MCP subscriptions or the
+  list-changed notifications of earlier protocol versions. Custom adapters report
+  announcements by overriding `MCPAdapter.changes`.
+- Resource templates are discovered, retrieved, and read with
+  `MCPRuntime.read_resource_template`, and offered through the gateway.
+- `caller_partition` and `ToolResultCacheConfig(partition=...)` keep cached results
+  apart between callers, such as the authenticated clients of a gateway.
+- Examples of the official Git, Fetch, and Everything servers, of dynamic discovery,
+  and of a complete deployment, with a table of the features each example shows.
+- Benchmarks of retrieval and indexing from 1,000 to 100,000 capabilities.
+
+### Changed
+
+- Tool arguments and results are recorded on spans only with
+  `OpenTelemetryConfig(capture_tool_content=True)`, and credentials in URLs are
+  removed from exception messages and stack traces on spans.
+- Validation errors omit the input values, and `repr` omits server targets and
+  client options, so credentials do not reach logs.
+- Retries apply only to connection failures, timeouts, rate limits, and unavailable
+  servers.
+- Bursts of change events from async iterables are merged into one refresh, as
+  they are from queues.
+- Retrieval no longer scans the whole registry for each query, and the capabilities
+  of removed servers leave the index.
+- Server connections are leased, so a refresh or reconnection never closes a
+  connection that a call is still using.
+- The `openai` and `pyrefly` pins are raised to 3.63.0 and 1.5.2.
+
+### Fixed
+
+- Registering, unregistering, and refreshing the same server concurrently leaves
+  the runtime consistent.
+
 ## [3.0.0]
 
 ### Changed

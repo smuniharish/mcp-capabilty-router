@@ -101,6 +101,7 @@ class TestToolResultCache:
             ({"ttl": float("inf")}, "ttl"),
             ({"store": object()}, "store"),
             ({"cacheable": 42}, "cacheable"),
+            ({"partition": 42}, "partition"),
             ({"unknown": 1}, "unknown"),
         ],
     )
@@ -125,6 +126,42 @@ class TestToolResultCache:
         assert counter.calls == 2
         assert isinstance(cache.store, InMemoryResultCacheStore)
         assert len(cache.store) == 2
+
+    async def test_keeps_partitions_apart(self) -> None:
+        cache = ToolResultCache(
+            ToolResultCacheConfig(partition=lambda context: context.arguments["tenant"])
+        )
+        alice, bob = Counter("alice"), Counter("bob")
+        results = await asyncio.gather(
+            cache(call(q="a", tenant="alice"), alice),
+            cache(call(q="a", tenant="bob"), bob),
+            cache(call(q="a", tenant="alice"), alice),
+        )
+        assert results == ["alice", "bob", "alice"]
+        assert (alice.calls, bob.calls) == (1, 1)
+        await cache.invalidate("crm")
+        assert await cache(call(q="a", tenant="bob"), bob) == "bob"
+        assert bob.calls == 2
+
+    async def test_partitions_by_the_access_token_of_the_caller(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import fastmcp.server.dependencies as dependencies
+        from fastmcp.server.auth import AccessToken
+
+        token: AccessToken | None = None
+        monkeypatch.setattr(dependencies, "get_access_token", lambda: token)
+        assert interceptors.caller_partition(call()) == ""
+        token = AccessToken(token="secret", client_id="app", scopes=["b", "a"], subject="alice")
+        assert interceptors.caller_partition(call()) == "app\0alice\0a\0b"
+        assert "secret" not in interceptors.caller_partition(call())
+        cache = ToolResultCache()
+        counter = Counter()
+        await cache(call(q="a"), counter)
+        token = AccessToken(token="secret", client_id="app", scopes=[])
+        await cache(call(q="a"), counter)
+        await cache(call(q="a"), counter)
+        assert counter.calls == 2
 
     async def test_skips_uncacheable_operations(self) -> None:
         cache = ToolResultCache()

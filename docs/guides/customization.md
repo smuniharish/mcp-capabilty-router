@@ -220,14 +220,15 @@ runtime = MCPRuntime(
         tracing="router",
         telemetry=OpenTelemetryConfig(
             tracer=trace.get_tracer("my-service"),
-            capture_tool_content=False,
+            capture_tool_content=True,
         ),
     )
 )
 ```
 
 `OpenTelemetryConfig` takes a `tracer`, or a `tracer_provider` whose
-`mcp_capability_router` tracer is used, and `capture_tool_content`, `True` by default.
+`mcp_capability_router` tracer is used, and `capture_tool_content`, which records tool
+arguments and results and is `False` by default.
 To place tracing elsewhere in the interceptor chain, pass
 `OpenTelemetryInterceptor(OpenTelemetryConfig(...))` among `RuntimeConfig.interceptors`;
 the runtime then adds none. See [Observability](observability.md).
@@ -255,10 +256,15 @@ identical calls share one in-flight request, and every caller receives its own c
 of the result. The cache runs outside circuit breaking, allowing a cached
 read while the server is down.
 
+Results are shared only within a partition. By default each authenticated gateway
+caller has its own, from the client ID, subject, and scopes of its access token; pass
+`partition`, a function of the `OperationContext`, to separate tenants or users in
+another way. See [Isolation and security](security.md#keep-cached-results-apart).
+
 Subclass `ResultCacheStore` to replace storage; the Redis
 [example](../examples.md#redis-shared-state) uses JSON serialization and Redis TTLs.
-Scope caches to a tenant or trust boundary and invalidate after relevant writes.
-Neither TTL nor caching provides an authorization boundary.
+Invalidate after relevant writes. Neither TTL nor caching provides an authorization
+boundary.
 
 ## Interceptors, metrics, and resilience
 

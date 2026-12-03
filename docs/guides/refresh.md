@@ -64,9 +64,11 @@ await runtime.register(
 | `on_register` | Before `register` returns. If this refresh fails, the registration fails. |
 | `on_query_miss` | When `retrieve` finds no match. |
 | `interval` | Every `interval` seconds, on a fixed schedule. |
+| `on_server_change` | Whenever the server announces that its tools, resources, or prompts changed. |
 | `change_events` | Whenever an item arrives on a queue or an async iterable. |
 
-Refreshes triggered by query misses, intervals, and change events never raise: their
+Refreshes triggered by query misses, intervals, announcements, and change events
+never raise: their
 failures are logged on the `mcp_capability_router` logger, and the next trigger tries
 again.
 
@@ -86,57 +88,69 @@ To refresh specific servers on a miss without setting the policy, pass
 `refresh_servers=("crm",)` to `RetrieveRequest`. When `server_id` is given, only
 that server is refreshed.
 
-### Refresh on change notifications
+### Refresh when the server announces changes
 
-`change_events` accepts an `asyncio.Queue` or any async iterable. Each item triggers a
-refresh; items that arrive while a refresh runs trigger one more refresh, not one
-each.
-
-MCP servers announce changes with `list_changed` notifications. Forward them to the
-queue with a FastMCP message handler:
+MCP servers announce that their tool, resource, or prompt lists changed with
+list-changed notifications. With `on_server_change`, the runtime listens to them and
+refreshes the server in response:
 
 ```python
-import asyncio
-
-from fastmcp import Client
-from fastmcp.client.messages import MessageHandler
-from mcp import types
-
 from mcp_capability_router import RefreshPolicy, RegisterServerRequest
 
-
-class CatalogChanges(MessageHandler):
-    """Forwards the list-changed notifications of a server to a queue."""
-
-    def __init__(self, queue: asyncio.Queue[object]) -> None:
-        super().__init__()
-        self._queue = queue
-
-    async def on_tool_list_changed(self, message: types.ToolListChangedNotification) -> None:
-        self._queue.put_nowait(message)
-
-    async def on_resource_list_changed(
-        self, message: types.ResourceListChangedNotification
-    ) -> None:
-        self._queue.put_nowait(message)
-
-    async def on_prompt_list_changed(self, message: types.PromptListChangedNotification) -> None:
-        self._queue.put_nowait(message)
-
-
-changes: asyncio.Queue[object] = asyncio.Queue()
-client = Client("https://plugins.example.com/mcp", message_handler=CatalogChanges(changes))
 await runtime.register(
     RegisterServerRequest(
         server_id="plugins",
-        target=client,
-        refresh=RefreshPolicy(on_register=True, change_events=changes),
+        target="https://plugins.example.com/mcp",
+        refresh=RefreshPolicy(on_register=True, on_server_change=True),
     )
 )
 ```
 
-Notifications arrive while the connection is open; `on_register` opens it right away.
-The same queue can receive events from elsewhere, such as a deployment webhook.
+![Server changes](../assets/diagrams/server-changes-light.png#only-light)
+![Server changes](../assets/diagrams/server-changes-dark.png#only-dark)
+
+- The runtime connects at registration to listen, and listens only to the lists
+  whose changes the server offers to announce.
+- On MCP 2026-07-28 connections, the adapter opens a `subscriptions/listen` stream.
+  On earlier connections, it reads the notifications that the server sends during
+  requests, and still passes every message to the `message_handler` in
+  `client_options`. A prebuilt `fastmcp.Client` keeps its own message handler, so on
+  earlier connections forward its notifications with `change_events` instead.
+- Announcements are not replayed, so after each reconnection the runtime listens to
+  the new connection and refreshes once to catch up.
+- If the stream of announcements is lost, the connection is replaced. Other failures
+  are logged as warnings and retried after 1 second, doubling up to 30 seconds.
+- Announcements that arrive while a refresh runs trigger one more refresh, not one
+  each.
+- Listening bypasses the interceptors and the resilience policy, which apply to the
+  refreshes that follow.
+
+Custom adapters report announcements by overriding `MCPAdapter.changes`; see
+[Extending the router](extending.md).
+
+### Refresh on change events
+
+`change_events` accepts an `asyncio.Queue` or any async iterable, fed by the
+application, such as a deployment webhook. Each item triggers a refresh; items that
+arrive while a refresh runs trigger one more refresh, not one each:
+
+```python
+import asyncio
+
+from mcp_capability_router import RefreshPolicy, RegisterServerRequest
+
+deployments: asyncio.Queue[str] = asyncio.Queue()
+await runtime.register(
+    RegisterServerRequest(
+        server_id="plugins",
+        target="https://plugins.example.com/mcp",
+        refresh=RefreshPolicy(change_events=deployments),
+    )
+)
+deployments.put_nowait("plugins 2.4 deployed")
+```
+
+`on_server_change` and `change_events` can be combined.
 
 ## Refresh part of a server
 

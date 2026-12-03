@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import gc
 import re
 from typing import TYPE_CHECKING, Any
@@ -30,9 +31,11 @@ from mcp_capability_router import (
     Embedder,
     LoomRetriever,
     LoomRetrieverConfig,
+    ResourceTemplate,
     Tool,
     document_text,
 )
+from mcp_capability_router import retrieval as retrieval_module
 from mcp_capability_router.retrieval import _CapabilityTokenizer, _document_id, _terms, _words
 from tests.support import capability_ids, resource, tool
 
@@ -126,6 +129,15 @@ class TestText:
         )
         notes = resource("s", "resource://notes", "notes", tags=frozenset({"b", "a"}))
         assert document_text(notes) == "notes (resource: notes)\nTags: a, b\nURI: resource://notes"
+        template = ResourceTemplate(
+            capability_id="s:resource_template:weather://{city}",
+            server_id="s",
+            name="weather",
+            uri_template="weather://{city}",
+        )
+        assert document_text(template) == (
+            "weather (resource_template: weather)\nURI: weather://{city}"
+        )
         assert document_text(tool("s", "__", title="Odd")) == "Odd (tool: __)"
         assert document_text(tool("s", "__")) == "__ (tool: __)"
 
@@ -321,6 +333,40 @@ class TestKeyword:
         assert second.clause == In(field="_id", values=(_document_id("s:tool:forecast"),))
         assert third is None
 
+    async def test_queries_over_a_few_servers_filter_by_server(
+        self, retriever: LoomRetriever, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        servers = {
+            server_id: [tool(server_id, f"send_{i}", "Send an email") for i in range(4)]
+            for server_id in ("a", "b", "c")
+        }
+        await retriever.retrieve("email", [c for group in servers.values() for c in group], limit=1)
+        engine = retriever.engine
+        assert engine is not None
+        filters: list[object] = []
+        search = engine.retrieve
+
+        async def spy(request: RetrievalRequest) -> Any:
+            filters.append(request.filters)
+            return await search(request)
+
+        monkeypatch.setattr(engine, "retrieve", spy)
+        ranked = await retriever.retrieve("email", servers["a"], limit=10)
+        assert capability_ids(ranked) == capability_ids(servers["a"])
+        ranked = await retriever.retrieve("email", servers["b"][:3], limit=10)
+        assert capability_ids(ranked) == capability_ids(servers["b"][:3])
+        assert filters == [
+            In(field="server_id", values=("a",)),
+            retrievalloom.And(
+                clauses=(
+                    In(field="server_id", values=("b",)),
+                    Not(clause=In(field="_id", values=(_document_id("b:tool:send_3"),))),
+                )
+            ),
+        ]
+        await retriever.forget(capability_ids(servers["c"]))
+        assert set(retriever._servers) == {"a", "b"}
+
     async def test_changed_capabilities_are_reindexed(self, retriever: LoomRetriever) -> None:
         assert capability_ids(await retriever.retrieve("old", [tool("s", "x", "old")], limit=1))
         changed = [tool("s", "x", "new")]
@@ -362,6 +408,39 @@ class TestKeyword:
         assert len(crowded._texts) == 3
         await retriever.close()
         await crowded.close()
+
+    async def test_forget_deletes_removed_capabilities(self, retriever: LoomRetriever) -> None:
+        await retriever.forget(["s:tool:read_file"])
+        items = catalog()
+        await retriever.retrieve("email", items, limit=3)
+        await retriever.forget(["s:tool:send_email", "missing:tool:x"])
+        assert "s:tool:send_email" not in retriever._texts
+        assert "s:tool:send_email" not in retriever._sources
+        assert document_text(items[1]) not in retriever._tokenizer._documents
+        ranked = await retriever.retrieve("email", items[:1] + items[2:], limit=3)
+        assert "s:tool:send_email" not in capability_ids(ranked)
+        await retriever.forget(["missing:tool:x"])
+
+    async def test_unchanged_capability_objects_reuse_their_text(
+        self, retriever: LoomRetriever, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        items = catalog()
+        await retriever.retrieve("email", items, limit=1)
+        calls: list[str] = []
+        original = retrieval_module.document_text
+
+        def counting(capability: Tool) -> str:
+            calls.append(capability.capability_id)
+            return original(capability)
+
+        monkeypatch.setattr(retrieval_module, "document_text", counting)
+        await retriever.retrieve("email", items, limit=1)
+        assert calls == []
+        copies = [dataclasses.replace(item) for item in items]
+        await retriever.retrieve("email", copies, limit=1)
+        assert len(calls) == 3
+        await retriever.retrieve("email", copies, limit=1)
+        assert len(calls) == 3
 
     async def test_close_releases_the_engine(self) -> None:
         retriever = LoomRetriever()

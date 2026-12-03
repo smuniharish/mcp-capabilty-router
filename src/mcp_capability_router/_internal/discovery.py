@@ -12,6 +12,7 @@ from ..models import (
     Prompt,
     PromptArgument,
     Resource,
+    ResourceTemplate,
     Tool,
     make_capability_id,
 )
@@ -27,19 +28,26 @@ DEPENDS_ON_KEY = "depends_on"
 
 
 async def discover_capabilities(adapter: MCPAdapter, server_id: str) -> list[Capability]:
-    """List the tools, resources, and prompts of a server as capabilities.
+    """List the tools, resources, resource templates, and prompts of a server.
 
     Raises:
         DiscoveryError: If the listing is malformed or names a capability twice.
     """
     from mcp import types
 
-    tools, resources, prompts = await gather_or_cancel(
-        adapter.list_tools(), adapter.list_resources(), adapter.list_prompts()
+    tools, resources, templates, prompts = await gather_or_cancel(
+        adapter.list_tools(),
+        adapter.list_resources(),
+        adapter.list_resource_templates(),
+        adapter.list_prompts(),
     )
     capabilities: list[Capability] = [
         *(_tool(server_id, item) for item in _items(tools, types.Tool, server_id)),
         *(_resource(server_id, item) for item in _items(resources, types.Resource, server_id)),
+        *(
+            _template(server_id, item)
+            for item in _items(templates, types.ResourceTemplate, server_id)
+        ),
         *(_prompt(server_id, item) for item in _items(prompts, types.Prompt, server_id)),
     ]
     seen: set[str] = set()
@@ -104,6 +112,29 @@ def _resource(server_id: str, resource: types.Resource) -> Resource:
         depends_on=_depends_on(meta, server_id, resource.uri),
         uri=resource.uri,
         mime_type=resource.mime_type,
+    )
+
+
+def _template(server_id: str, template: types.ResourceTemplate) -> ResourceTemplate:
+    meta = dict(template.meta or {})
+    annotations = (
+        template.annotations.model_dump(exclude_none=True, mode="json")
+        if template.annotations
+        else {}
+    )
+    return ResourceTemplate(
+        capability_id=make_capability_id(
+            server_id, CapabilityType.RESOURCE_TEMPLATE, template.uri_template
+        ),
+        server_id=server_id,
+        name=template.name,
+        title=template.title,
+        description=template.description or "",
+        tags=_tags(meta),
+        metadata=_metadata(annotations, meta),
+        depends_on=_depends_on(meta, server_id, template.uri_template),
+        uri_template=template.uri_template,
+        mime_type=template.mime_type,
     )
 
 

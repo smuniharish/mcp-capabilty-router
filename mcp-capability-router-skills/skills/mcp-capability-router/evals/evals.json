@@ -17,7 +17,7 @@
     {
       "id": 3,
       "prompt": "Add read-only result caching and OpenTelemetry traces to the router without leaking tool arguments.",
-      "expected_output": "Router tracing with OpenTelemetryConfig(capture_tool_content=False) in RuntimeConfig.telemetry, an application-owned tracer provider, ToolResultCache with a ToolResultCacheConfig for safe reads, and application-owned cache storage.",
+      "expected_output": "Router tracing with OpenTelemetryConfig in RuntimeConfig.telemetry, leaving capture_tool_content off, an application-owned tracer provider, ToolResultCache with a ToolResultCacheConfig for safe reads, and application-owned cache storage.",
       "assertions": ["Disables tool content capture on the router or the explicitly supplied interceptor and notes other instrumentation may record content", "Caches safe reads only and documents invalidation", "Closes application-owned providers and stores"]
     },
     {

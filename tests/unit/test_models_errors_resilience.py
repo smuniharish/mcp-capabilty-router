@@ -219,6 +219,10 @@ class TestFailureClassification:
             CapabilityNotFoundError(),
             ProtocolError(),
             ToolExecutionError(),
+            ResourceReadError(),
+            PromptRetrievalError(),
+            ServerError(),
+            ValueError(),
             asyncio.CancelledError(),
             KeyboardInterrupt(),
             SystemExit(),
@@ -234,9 +238,7 @@ class TestFailureClassification:
             TimeoutError(),
             RateLimitError(),
             ServerUnavailableError(),
-            ResourceReadError(),
-            PromptRetrievalError(),
-            ValueError(),
+            ConnectionResetError(),
         ],
     )
     def test_retryable(self, error: Exception) -> None:

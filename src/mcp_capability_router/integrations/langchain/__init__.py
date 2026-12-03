@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import heapq
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Self, cast
 
 try:
@@ -464,6 +464,7 @@ class VectorStoreRetriever(CapabilityRetriever):
             else InMemoryVectorStore(cast("Embeddings", config.embeddings))
         )
         self._texts: dict[str, str] = {}
+        self._sources: dict[str, Capability] = {}
         self._seen: dict[str, int] = {}
         self._queries = 0
         self._lock = asyncio.Lock()
@@ -494,6 +495,14 @@ class VectorStoreRetriever(CapabilityRetriever):
         ranked = (by_id.get(_capability_id(document)) for document in documents)
         return [capability for capability in ranked if capability is not None][:limit]
 
+    async def forget(self, capability_ids: Collection[str]) -> None:
+        """Delete the vectors of removed capabilities from the store."""
+        async with self._lock:
+            known = [key for key in capability_ids if key in self._texts]
+            if known:
+                await self._store.adelete(known)
+                self._drop(known)
+
     async def _search(self, query: str, by_id: dict[str, Capability], k: int) -> Sequence[Document]:
         k = min(k, len(by_id))
         if isinstance(self._store, InMemoryVectorStore):
@@ -514,8 +523,15 @@ class VectorStoreRetriever(CapabilityRetriever):
     async def _index(self, candidates: Sequence[Capability]) -> None:
         async with self._lock:
             self._queries += 1
+            # The same capability object, which a registry returns while it is
+            # unchanged, keeps the text computed for it.
             texts = {
-                capability.capability_id: document_text(capability) for capability in candidates
+                capability.capability_id: (
+                    self._texts[capability.capability_id]
+                    if self._sources.get(capability.capability_id) is capability
+                    else document_text(capability)
+                )
+                for capability in candidates
             }
             await self._recover([key for key in texts if key not in self._texts])
             changed = {key: text for key, text in texts.items() if self._texts.get(key) != text}
@@ -532,6 +548,8 @@ class VectorStoreRetriever(CapabilityRetriever):
                     ids=list(changed),
                 )
                 self._texts.update(changed)
+            for capability in candidates:
+                self._sources[capability.capability_id] = capability
             # Only stored capabilities are tracked, so a failed embedding call
             # leaves the retriever as it was.
             for capability_id in texts:
@@ -542,9 +560,13 @@ class VectorStoreRetriever(CapabilityRetriever):
                 stale = heapq.nsmallest(overflow, idle, key=self._seen.__getitem__)
                 if stale:
                     await self._store.adelete(stale)
-                for capability_id in stale:
-                    del self._texts[capability_id]
-                    del self._seen[capability_id]
+                    self._drop(stale)
+
+    def _drop(self, capability_ids: Sequence[str]) -> None:
+        for capability_id in capability_ids:
+            del self._texts[capability_id]
+            self._sources.pop(capability_id, None)
+            self._seen.pop(capability_id, None)
 
     async def _recover(self, capability_ids: list[str]) -> None:
         """Learn the texts of capabilities that a persistent store already holds."""

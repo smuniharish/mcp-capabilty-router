@@ -9,6 +9,7 @@ from refresh_engine import RefreshMode, TagSelector
 
 from mcp_capability_router import (
     CallNext,
+    FastMCPConfig,
     Interceptor,
     OperationContext,
     PromptRequest,
@@ -47,6 +48,20 @@ class TestRegisterServerRequest:
         values: dict[str, Any] = {"server_id": "docs", **fields}
         with pytest.raises(ValidationError, match=message):
             RegisterServerRequest(**values)
+
+    def test_keeps_credentials_out_of_errors_and_reprs(self) -> None:
+        secret = "Bearer s3cr3t"
+        options = {"headers": {"Authorization": secret}}
+        with pytest.raises(ValidationError) as error:
+            RegisterServerRequest(
+                server_id="bad id", target=f"https://u:{secret}@x/mcp", client_options=options
+            )
+        assert "s3cr3t" not in str(error.value)
+        request = RegisterServerRequest(
+            server_id="docs", target=f"https://u:{secret}@x/mcp", client_options=options
+        )
+        assert "s3cr3t" not in repr(request)
+        assert "s3cr3t" not in repr(FastMCPConfig(target="https://x/mcp", client_options=options))
 
 
 class TestRefreshServersRequest:

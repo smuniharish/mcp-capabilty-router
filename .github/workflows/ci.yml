@@ -86,6 +86,7 @@ jobs:
           uv run --no-sync pytest --no-cov
           --ignore=tests/unit/test_langchain.py
           --ignore=tests/integration/test_langchain_agent.py
+          --ignore=tests/integration/test_langgraph.py
           --ignore=tests/integration/test_examples.py
           --ignore=tests/unit/test_otel.py
           --ignore=tests/skill

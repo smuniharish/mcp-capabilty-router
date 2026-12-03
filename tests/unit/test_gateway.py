@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import importlib.util
+import json
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -25,13 +26,23 @@ from mcp_capability_router import (
     RouterSearchConfig,
     RouterSearchTransform,
     RuntimeClosedError,
+    RuntimeConfig,
     ServerRequest,
 )
 from mcp_capability_router.gateway import _describe
-from tests.support import FakeAdapter, demo_server, mcp_prompt, mcp_resource, mcp_tool
+from tests.support import (
+    FakeAdapter,
+    demo_server,
+    mcp_prompt,
+    mcp_resource,
+    mcp_template,
+    mcp_tool,
+)
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
+
+    from mcp_capability_router.contracts import CallNext, OperationContext
 
 CATALOG = GatewayConfig(mode="catalog")
 
@@ -63,6 +74,11 @@ def weather_server() -> FastMCP:
     def radar(city: str) -> Image:
         """Radar image for a city."""
         return Image(data=b"\x89PNG", format="png")
+
+    @server.resource("weather://{city}/current{?units}", mime_type="application/json")
+    def current(city: str, units: str = "c") -> dict[str, Any]:
+        """Current weather for a city."""
+        return {"city": city, "units": units}
 
     return server
 
@@ -116,6 +132,30 @@ class TestCatalogMode:
             assert prompts[0].arguments is not None
             assert [a.required for a in prompts[0].arguments] == [True, False]
 
+    async def test_serves_resource_templates_through_the_runtime(self, runtime: MCPRuntime) -> None:
+        await runtime.register(
+            RegisterServerRequest(
+                server_id="mirror",
+                target=weather_server(),
+                refresh=RefreshPolicy(on_register=True),
+            )
+        )
+        async with Client(runtime.as_mcp_server(CATALOG)) as client:
+            [template] = await client.list_resource_templates()
+            assert (template.uri_template, template.mime_type) == (
+                "weather://{city}/current{?units}",
+                "application/json",
+            )
+            assert template.meta is not None
+            assert template.meta["mcp_capability_router"]["server_id"] == "weather"
+            [contents] = await client.read_resource("weather://Oslo/current?units=f")
+            assert isinstance(contents, types.TextResourceContents)
+            assert json.loads(contents.text) == {"city": "Oslo", "units": "f"}
+            await runtime.unregister(ServerRequest(server_id="weather"))
+            await runtime.unregister(ServerRequest(server_id="mirror"))
+            with pytest.raises(MCPError):
+                await client.read_resource("weather://Oslo/current")
+
     async def test_calls_tools_through_the_runtime(self, runtime: MCPRuntime) -> None:
         async with Client(runtime.as_mcp_server(CATALOG)) as client:
             result = await client.call_tool("demo_add", {"a": 2, "b": 40})
@@ -167,6 +207,7 @@ class TestOtherAdapters:
             tools=[mcp_tool("echo", "Echo the arguments.")],
             resources=[mcp_resource("memo://a", "a")],
             prompts=[mcp_prompt("greet", arguments=[types.PromptArgument(name="who")])],
+            templates=[mcp_template("memo://{name}", "memo")],
         )
         async with MCPRuntime() as runtime:
             await runtime.register(
@@ -184,9 +225,14 @@ class TestOtherAdapters:
                 assert (contents.text, contents.mime_type) == ("contents of memo://a", "text/plain")
                 rendered = await client.get_prompt("fake_greet", {"who": "Ada"})
                 assert rendered.messages[0].content.text == "prompt greet with {'who': 'Ada'}"  # type: ignore[union-attr]
-                adapter.failures["read_resource"] = [TimeoutError()]
+                [contents] = await client.read_resource("memo://b")
+                assert isinstance(contents, types.TextResourceContents)
+                assert contents.text == "contents of memo://b"
+                adapter.failures["read_resource"] = [TimeoutError(), TimeoutError()]
                 with pytest.raises(MCPError, match="TimeoutError"):
                     await client.read_resource("memo://a")
+                with pytest.raises(MCPError, match="TimeoutError"):
+                    await client.read_resource("memo://b")
 
     async def test_serves_resource_lists_of_any_contents(self) -> None:
         class Listing(FakeAdapter):
@@ -323,6 +369,75 @@ class TestCodeMode:
             code = "return await call_tool('weather_get_forecast', {'city': 'Rome'})"
             result = await client.call_tool("execute", {"code": code})
             assert "Rome" in result.content[0].text  # type: ignore[union-attr]
+
+
+class TestPolicies:
+    """Interceptors of the runtime apply to every call that reaches the gateway."""
+
+    @staticmethod
+    async def guarded() -> tuple[MCPRuntime, list[str]]:
+        seen: list[str] = []
+
+        async def deny_failures(context: OperationContext, call_next: CallNext) -> Any:
+            target = context.capability.capability_id if context.capability else ""
+            seen.append(target)
+            if target in {"demo:tool:fail", "demo:prompt:summarize"} or (
+                target.startswith("weather:resource_template:")
+            ):
+                msg = f"policy denies {target}"
+                raise PermissionError(msg)
+            return await call_next()
+
+        runtime = MCPRuntime(RuntimeConfig(interceptors=[deny_failures]))
+        policy = RefreshPolicy(on_register=True)
+        for server_id, server in (("demo", demo_server()), ("weather", weather_server())):
+            await runtime.register(
+                RegisterServerRequest(server_id=server_id, target=server, refresh=policy)
+            )
+        return runtime, seen
+
+    @pytest.mark.parametrize(
+        ("config", "call"),
+        [
+            (CATALOG, ("demo_fail", {"reason": "x"})),
+            (
+                GatewayConfig(),
+                ("call_tool", {"name": "demo_fail", "arguments": {"reason": "x"}}),
+            ),
+            pytest.param(
+                GatewayConfig(mode="code"),
+                ("execute", {"code": "return await call_tool('demo_fail', {'reason': 'x'})"}),
+                marks=pytest.mark.skipif(
+                    importlib.util.find_spec("pydantic_monty") is None,
+                    reason="needs the codemode extra",
+                ),
+            ),
+        ],
+        ids=["catalog", "search", "code"],
+    )
+    async def test_every_mode_runs_tool_calls_through_the_interceptors(
+        self, config: GatewayConfig, call: tuple[str, dict[str, Any]]
+    ) -> None:
+        runtime, seen = await self.guarded()
+        async with runtime, Client(runtime.as_mcp_server(config)) as client:
+            result = await client.call_tool(*call, raise_on_error=False)
+            assert result.is_error
+            assert "policy denies demo:tool:fail" in result.content[0].text  # type: ignore[union-attr]
+        assert "demo:tool:fail" in seen
+
+    async def test_resources_and_prompts_run_through_the_interceptors(self) -> None:
+        runtime, seen = await self.guarded()
+        async with runtime, Client(runtime.as_mcp_server(CATALOG)) as client:
+            await client.read_resource("resource://notes/readme")
+            with pytest.raises(MCPError, match="policy denies"):
+                await client.read_resource("weather://Oslo/current")
+            with pytest.raises(MCPError, match="policy denies"):
+                await client.get_prompt("demo_summarize", {"topic": "MCP"})
+        assert [target for target in seen if target] == [
+            "demo:resource:resource://notes/readme",
+            "weather:resource_template:weather://{city}/current{?units}",
+            "demo:prompt:summarize",
+        ]
 
 
 class TestServerOptions:

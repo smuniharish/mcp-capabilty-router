@@ -5,23 +5,43 @@ together.
 
 ## Capabilities
 
-An MCP server offers three kinds of capabilities:
+An MCP server offers four kinds of capabilities:
 
 | Type | What it is | Used with |
 | --- | --- | --- |
 | **Tool** | A function that a model can call. | `MCPRuntime.execute` |
 | **Resource** | A piece of data that the application can read, identified by a URI. | `MCPRuntime.read_resource` |
+| **Resource template** | A family of resources whose URIs follow an RFC 6570 URI template, such as `weather://{city}/current`. | `MCPRuntime.read_resource_template` |
 | **Prompt** | A prompt template that the application can render with arguments. | `MCPRuntime.get_prompt` |
 
-The runtime records each capability as an immutable `Tool`, `Resource`, or `Prompt`
+The runtime records each capability as an immutable `Tool`, `Resource`,
+`ResourceTemplate`, or `Prompt`
 with its name, title, description, tags, MCP annotations, and type-specific details
 such as the input schema of a tool. Every capability has an ID of the form
-`<server_id>:<type>:<name>`, where the name of a resource is its URI:
+`<server_id>:<type>:<name>`, where the name of a resource is its URI and the name
+of a resource template is its URI template:
 
 ```text
 docs:tool:search_docs
 docs:resource:docs://guides/getting-started
+docs:resource_template:docs://guides/{slug}
 docs:prompt:summarize
+```
+
+`read_resource_template` takes the values of the template variables, expands the
+template, and reads the resulting URI through the same pipeline as
+`read_resource`. Every variable outside a trailing query expression, such as
+`{?units}`, is required, and names that the template does not use are rejected:
+
+```python
+from mcp_capability_router import ResourceTemplateRequest
+
+contents = await runtime.read_resource_template(
+    ResourceTemplateRequest(
+        capability_id="weather:resource_template:weather://{city}/current{?units}",
+        arguments={"city": "Oslo", "units": "metric"},
+    )
+)
 ```
 
 Tags come from the `fastmcp.tags` metadata convention that FastMCP servers follow.

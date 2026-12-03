@@ -25,11 +25,17 @@ class FrozenModel(BaseModel):
     Scalars are strict, so `True` is not a count and `"5"` is not a number.
     Collections accept any sequence and are stored as tuples. Objects of the
     libraries that the router builds on, such as a `tenacity.AsyncRetrying`, are
-    checked with `isinstance`. Invalid values raise `pydantic.ValidationError`.
+    checked with `isinstance`. Invalid values raise `pydantic.ValidationError`,
+    whose messages name the invalid fields but never repeat their values, since
+    targets, client options, and tool arguments may hold credentials.
     """
 
     model_config = ConfigDict(
-        extra="forbid", frozen=True, allow_inf_nan=False, arbitrary_types_allowed=True
+        extra="forbid",
+        frozen=True,
+        allow_inf_nan=False,
+        arbitrary_types_allowed=True,
+        hide_input_in_errors=True,
     )
 
 

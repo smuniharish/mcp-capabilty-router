@@ -18,7 +18,7 @@ from ..contracts import InterceptorLike, Operation, OperationContext
 from ..errors import CircuitOpenError
 from ..models import HealthState, Tool
 from ..otel import OpenTelemetryInterceptor
-from ..resilience import ResiliencePolicy, is_retryable
+from ..resilience import TRANSIENT_FAILURES, FailureCategory, ResiliencePolicy, categorize_failure
 from . import metrics
 
 if TYPE_CHECKING:
@@ -44,9 +44,16 @@ _STATE_NAMES: dict[str, str] = {
 }
 
 
+_SERVER_FAILURES = TRANSIENT_FAILURES | {FailureCategory.UNKNOWN}
+
+
 def _not_a_server_failure(error: BaseException) -> bool:
-    """Whether `error` leaves the circuit untouched as a failure."""
-    return not is_retryable(error)
+    """Whether `error` leaves the circuit untouched as a failure.
+
+    Transient failures and unrecognized exceptions count against the server;
+    any other failure proves that it answered.
+    """
+    return not isinstance(error, Exception) or categorize_failure(error) not in _SERVER_FAILURES
 
 
 _EXCLUDE: list[Any] = [(BaseException, _not_a_server_failure)]

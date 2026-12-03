@@ -24,7 +24,7 @@ from mcp_capability_router.testing import (
     ResultCacheStoreContract,
     sample_capabilities,
 )
-from tests.support import FakeAdapter, mcp_prompt, mcp_resource, mcp_tool
+from tests.support import FakeAdapter, mcp_prompt, mcp_resource, mcp_template, mcp_tool
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
@@ -84,7 +84,12 @@ class TestAdapter(MCPAdapterContract):
             tools=[mcp_tool("search")],
             resources=[mcp_resource("docs://handbook", "handbook")],
             prompts=[mcp_prompt("triage")],
+            templates=[mcp_template("tickets://{ticket_id}", "ticket")],
         )
+
+
+async def test_adapters_offer_no_resource_templates_by_default() -> None:
+    assert await MCPAdapter.list_resource_templates(FakeAdapter()) == []
 
 
 def test_adapter_contract_rejects_non_adapters() -> None:
@@ -133,5 +138,10 @@ def test_broken_implementations_fail_with_a_description() -> None:
 
 def test_sample_capabilities_cover_every_type() -> None:
     samples = sample_capabilities("svc")
-    assert sorted(str(c.type) for c in samples) == ["prompt", "resource", "tool"]
+    assert sorted(str(c.type) for c in samples) == [
+        "prompt",
+        "resource",
+        "resource_template",
+        "tool",
+    ]
     assert all(c.capability_id.startswith("svc:") for c in samples)

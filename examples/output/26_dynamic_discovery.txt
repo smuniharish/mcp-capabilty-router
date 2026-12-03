@@ -1,0 +1,11 @@
+crm tools: ['crm:tool:search_customers', 'crm:tool:update_customer_email']
+after an announced addition: ['crm:tool:merge_customers', 'crm:tool:search_customers', 'crm:resource_template:crm://customers/{customer_id}/notes']
+after an announced removal: ['crm:tool:search_customers', 'crm:tool:update_customer_email']
+
+with billing registered: ['billing:tool:issue_refund', 'billing:resource:billing://policies/refunds', 'billing:tool:list_invoices']
+after billing unregistered: []
+
+20 change events in a burst: 1 refresh
+
+template: crm:resource_template:crm://customers/{customer_id}/notes
+c-100: renewal call booked for Monday.

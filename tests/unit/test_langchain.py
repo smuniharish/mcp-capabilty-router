@@ -193,8 +193,9 @@ class TestToLangChainTool:
         assert [block["text"] for block in message.content] == ["odd"]
 
     async def test_reports_router_errors_to_the_model(self, runtime: MCPRuntime) -> None:
-        adapter = await runtime._servers["crm"].handle.adapter()
-        adapter.failures["call_tool"] = [ServerConnectionError("crm is down")]  # type: ignore[attr-defined]
+        handle = runtime._servers["crm"].handle
+        async with handle.lease() as connected:
+            connected.failures["call_tool"] = [ServerConnectionError("crm is down")]  # type: ignore[attr-defined]
         converted = to_langchain_tool(
             await runtime.tool(ToolRequest(capability_id="crm:tool:search"))
         )
@@ -598,6 +599,22 @@ class TestVectorStoreRetriever:
         assert set(retriever._texts) == set(retriever._seen)
         ranked = await retriever.retrieve("read", [first], limit=1)
         assert capability_ids(ranked) == ["s:tool:read_file"]
+
+    async def test_forget_deletes_vectors_and_unchanged_objects_are_not_re_embedded(
+        self,
+    ) -> None:
+        embeddings = WordEmbeddings()
+        retriever = vector_retriever(embeddings)
+        items = catalog()
+        await retriever.retrieve("read", items, limit=1)
+        await retriever.retrieve("email", items, limit=1)
+        assert len(embeddings.documents) == 3
+        await retriever.forget(["s:tool:read_file", "missing:tool:x"])
+        await retriever.forget([])
+        assert "s:tool:read_file" not in retriever._texts
+        assert await retriever.vector_store.aget_by_ids(["s:tool:read_file"]) == []
+        await retriever.retrieve("read", items, limit=1)
+        assert len(embeddings.documents) == 4
 
 
 class ExternalStore(VectorStore):

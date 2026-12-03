@@ -6,6 +6,8 @@
 
 ::: mcp_capability_router.Resource
 
+::: mcp_capability_router.ResourceTemplate
+
 ::: mcp_capability_router.Prompt
 
 ::: mcp_capability_router.PromptArgument

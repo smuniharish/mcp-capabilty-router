@@ -56,6 +56,13 @@ class RefreshPolicy(FrozenModel):
     """Refresh whenever an item arrives. Items that arrive in a burst while a refresh
     runs trigger one more refresh, not one each."""
 
+    on_server_change: Flag = False
+    """Refresh when the server announces that its tools, resources, or prompts
+    changed, through MCP list-changed notifications. The runtime connects at
+    registration to listen, listens again after each reconnection, and refreshes
+    then, since announcements made in the meantime are lost. Announcements that
+    arrive in a burst while a refresh runs trigger one more refresh."""
+
     mode: RefreshMode = RefreshMode.INCREMENTAL
     """The refresh mode of automatic refreshes. `TARGETED` is not allowed, because
     automatic refreshes have no targets."""

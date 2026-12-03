@@ -406,3 +406,53 @@ Requires Node.js with `npx` and a browser that Playwright can drive: set
 examples/24_browser_automation.py
 --8<--
 ```
+
+## The official Git, Fetch, and Everything servers
+
+Requires uv with `uvx`, Node.js with `npx`, and network access: set
+`MCP_ROUTER_EXAMPLE_OFFICIAL_SERVERS=1`. Behind a TLS-intercepting proxy, set
+`SSL_CERT_FILE` to a bundle that includes the proxy's root certificate.
+
+```python
+--8<--
+examples/25_official_servers.py
+--8<--
+```
+
+## Dynamic discovery
+
+=== "Program"
+
+    ```python
+    --8<--
+    examples/26_dynamic_discovery.py
+    --8<--
+    ```
+
+=== "Output"
+
+    ```text
+    --8<--
+    examples/output/26_dynamic_discovery.txt
+    --8<--
+    ```
+
+## End to end
+
+Install the `otel` extra.
+
+=== "Program"
+
+    ```python
+    --8<--
+    examples/27_end_to_end.py
+    --8<--
+    ```
+
+=== "Output"
+
+    ```text
+    --8<--
+    examples/output/27_end_to_end.txt
+    --8<--
+    ```

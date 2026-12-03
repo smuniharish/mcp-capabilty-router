@@ -1,0 +1,11 @@
+sequenceDiagram
+    participant S as MCP server
+    participant A as FastMCPAdapter
+    participant R as MCPRuntime
+    participant E as Refresh engine
+    R->>A: changes()
+    A->>S: subscriptions/listen (MCP 2026-07-28)
+    S-->>A: tools/list_changed
+    A-->>R: CapabilityType.TOOL
+    R->>E: refresh (bursts coalesce)
+    E->>A: list tools, resources, prompts

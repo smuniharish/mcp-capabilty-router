@@ -5,7 +5,9 @@ operation, named and attributed after the OpenTelemetry semantic conventions for
 MCP. FastMCP's own spans for the same requests are suppressed, so a trace shows
 each operation once, with the MCP SDK's transport span (`MCP send ...`) inside
 it. Set `RuntimeConfig(tracing="all")` to see FastMCP's spans too, `"fastmcp"` to keep only
-FastMCP's, or `"off"` to record neither. refresh-engine's
+FastMCP's, or `"off"` to record neither. Tool arguments and results may contain
+sensitive data, so they are recorded only with `capture_tool_content=True`, as
+here. refresh-engine's
 `OpenTelemetryMetricsSink` turns refresh metrics into OpenTelemetry instruments.
 Providers stay application-owned.
 
@@ -35,6 +37,7 @@ from mcp_capability_router import (
     CapabilityRequest,
     ExecuteRequest,
     MCPRuntime,
+    OpenTelemetryConfig,
     RefreshPolicy,
     RegisterServerRequest,
     RuntimeConfig,
@@ -89,6 +92,7 @@ async def main() -> None:
     trace.set_tracer_provider(tracer_provider)
 
     config = RuntimeConfig(
+        telemetry=OpenTelemetryConfig(capture_tool_content=True),
         metrics=OpenTelemetryMetricsSink(meter_provider.get_meter("refresh-engine")),
     )
     async with MCPRuntime(config) as runtime:

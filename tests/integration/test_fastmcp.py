@@ -4,19 +4,23 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
+import json
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import pytest
-from fastmcp import Client, FastMCP
+from fastmcp import Client, Context, FastMCP
 from fastmcp.client.client import CallToolResult
 from mcp import types
+from mcp.client.subscriptions import ResourceUpdated, SubscriptionLost, ToolsListChanged
 from mcp.shared.exceptions import MCPError
 from pydantic import ValidationError
 from refresh_engine import RefreshMode, RefreshStatus
 
 from mcp_capability_router import (
     CapabilityRequest,
+    CapabilityType,
     ExecuteRequest,
     FastMCPAdapter,
     FastMCPConfig,
@@ -31,6 +35,8 @@ from mcp_capability_router import (
     RegisterServerRequest,
     ResiliencePolicy,
     Resource,
+    ResourceTemplate,
+    ResourceTemplateRequest,
     RetrieveRequest,
     RuntimeConfig,
     ServerConnectionError,
@@ -40,7 +46,7 @@ from mcp_capability_router import (
 from tests.support import capability_ids, demo_server
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncGenerator, AsyncIterator
 
 
 @pytest.fixture
@@ -117,6 +123,40 @@ class TestFastMCPAdapter:
         with pytest.raises(InvalidRequestError, match="Unknown prompt"):
             await adapter.get_prompt("missing", {})
 
+    async def test_lists_and_reads_resource_templates(self) -> None:
+        server = FastMCP("weather")
+
+        @server.resource("weather://{city}/current", mime_type="application/json")
+        def current(city: str) -> dict[str, Any]:
+            """Current weather for a city."""
+            return {"city": city, "temp": 21}
+
+        async with MCPRuntime() as runtime:
+            await runtime.register(
+                RegisterServerRequest(
+                    server_id="wx", target=server, refresh=RefreshPolicy(on_register=True)
+                )
+            )
+            template = await runtime.resolve(
+                CapabilityRequest(capability_id="wx:resource_template:weather://{city}/current")
+            )
+            assert isinstance(template, ResourceTemplate)
+            assert (template.name, template.description, template.mime_type) == (
+                "current",
+                "Current weather for a city.",
+                "application/json",
+            )
+            [contents] = await runtime.read_resource_template(
+                ResourceTemplateRequest(
+                    capability_id=template.capability_id, arguments={"city": "Oslo"}
+                )
+            )
+            assert json.loads(contents.text) == {"city": "Oslo", "temp": 21}
+        adapter = FastMCPAdapter(FastMCPConfig(target=demo_server()))
+        await adapter.connect()
+        assert await adapter.list_resource_templates() == []
+        await adapter.close()
+
     async def test_errors_without_text_name_the_tool(self) -> None:
         async def call_tool(*args: Any, **kwargs: Any) -> CallToolResult:
             return CallToolResult(content=[], structured_content=None, meta=None, is_error=True)
@@ -192,6 +232,139 @@ class TestFastMCPAdapter:
         assert [message.data for message in results] == [2 * index for index in range(5)]
         await asyncio.create_task(adapter.close())
         assert not adapter.client.is_connected()
+
+
+async def _collect(adapter: FastMCPAdapter, count: int) -> list[CapabilityType]:
+    kinds: list[CapabilityType] = []
+    async with asyncio.timeout(5), contextlib.aclosing(adapter.changes()) as changes:
+        async for kind in changes:
+            kinds.append(kind)
+            if len(kinds) == count:
+                break
+    return kinds
+
+
+def _announcing_server() -> FastMCP:
+    server = demo_server()
+
+    @server.tool
+    async def announce(ctx: Context) -> str:
+        """Announce changed tool and prompt lists from within a request."""
+        await ctx.send_notification(
+            types.ResourceUpdatedNotification(
+                params=types.ResourceUpdatedNotificationParams(uri="resource://notes/readme")
+            )
+        )
+        await ctx.send_notification(types.ToolListChangedNotification())
+        await ctx.send_notification(types.PromptListChangedNotification())
+        return "announced"
+
+    return server
+
+
+class TestServerChanges:
+    async def test_reports_the_lists_that_a_server_publishes_as_changed(self) -> None:
+        server = demo_server()
+        adapter = FastMCPAdapter(FastMCPConfig(target=server))
+        await adapter.connect()
+        try:
+            collecting = asyncio.create_task(_collect(adapter, 3))
+            await asyncio.sleep(0.2)
+            await server.notify_tools_changed()
+            await server.notify_resources_changed()
+            await server.notify_prompts_changed()
+            assert await collecting == [
+                CapabilityType.TOOL,
+                CapabilityType.RESOURCE,
+                CapabilityType.PROMPT,
+            ]
+        finally:
+            await adapter.close()
+
+    async def test_reports_announcements_on_handshake_era_connections(self) -> None:
+        handled: list[str] = []
+
+        async def handler(message: object) -> None:
+            handled.append(type(message).__name__)
+
+        adapter = FastMCPAdapter(
+            FastMCPConfig(
+                target=_announcing_server(),
+                client_options={"mode": "legacy", "message_handler": handler},
+            )
+        )
+        await adapter.connect()
+        try:
+            collecting = asyncio.create_task(_collect(adapter, 2))
+            await asyncio.sleep(0.05)
+            await adapter.call_tool("announce", {})
+            assert await collecting == [CapabilityType.TOOL, CapabilityType.PROMPT]
+            assert handled == [
+                "ResourceUpdatedNotification",
+                "ToolListChangedNotification",
+                "PromptListChangedNotification",
+            ]
+        finally:
+            await adapter.close()
+
+    async def test_prebuilt_handshake_era_clients_report_no_changes(self) -> None:
+        adapter = FastMCPAdapter(FastMCPConfig(target=Client(_announcing_server(), mode="legacy")))
+        await adapter.connect()
+        try:
+            assert await _collect(adapter, 1) == []
+        finally:
+            await adapter.close()
+
+    async def test_watches_only_the_lists_that_the_server_announces(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        adapter = FastMCPAdapter(FastMCPConfig(target=demo_server()))
+        await adapter.connect()
+        try:
+            monkeypatch.setattr(Client, "server_capabilities", types.ServerCapabilities())
+            assert await _collect(adapter, 1) == []
+        finally:
+            await adapter.close()
+
+    async def test_translates_a_lost_stream_and_skips_other_events(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        adapter = FastMCPAdapter(FastMCPConfig(target=demo_server()))
+        failure: Exception = SubscriptionLost("stream closed")
+        requested: list[dict[str, bool]] = []
+
+        @contextlib.asynccontextmanager
+        async def listen(**lists: bool) -> AsyncGenerator[AsyncIterator[object], None]:
+            requested.append(lists)
+
+            async def events() -> AsyncIterator[object]:
+                yield ResourceUpdated(uri="resource://notes/readme")
+                yield ToolsListChanged()
+                raise failure
+
+            yield events()
+
+        monkeypatch.setattr(adapter.client, "listen", listen)
+        kinds: list[CapabilityType] = []
+
+        async def drain() -> None:
+            # A loop rather than a comprehension keeps the kinds yielded before a failure.
+            async for kind in adapter.changes():
+                kinds.append(kind)  # noqa: PERF401
+
+        with pytest.raises(ServerConnectionError, match="stream closed"):
+            await drain()
+        assert kinds == [CapabilityType.TOOL]
+        assert requested == [
+            {
+                "tools_list_changed": True,
+                "resources_list_changed": True,
+                "prompts_list_changed": True,
+            }
+        ]
+        failure = RuntimeError("unrecognized")
+        with pytest.raises(RuntimeError, match="unrecognized"):
+            await drain()
 
 
 class TestRuntimeWithFastMCP:

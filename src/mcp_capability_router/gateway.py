@@ -15,6 +15,7 @@ from fastmcp.prompts.base import Prompt as MCPPrompt
 from fastmcp.prompts.base import PromptArgument as MCPPromptArgument
 from fastmcp.resources.base import Resource as MCPResource
 from fastmcp.resources.base import ResourceContent, ResourceResult
+from fastmcp.resources.template import ResourceTemplate as MCPResourceTemplate
 from fastmcp.server.context import Context  # noqa: TC002 - FastMCP reads the annotation
 from fastmcp.server.providers import Provider
 from fastmcp.server.transforms.search.base import BaseSearchTransform
@@ -31,9 +32,10 @@ from .inputs import (
     ExecuteRequest,
     PromptRequest,
     ResolveToolRequest,
+    ResourceTemplateRequest,
     RetrieveRequest,
 )
-from .models import Capability, CapabilityType, Prompt, Resource, Tool
+from .models import Capability, CapabilityType, Prompt, Resource, ResourceTemplate, Tool
 from .runtime import MCPRuntime
 
 if TYPE_CHECKING:
@@ -67,6 +69,22 @@ def _meta(capability: Capability) -> dict[str, Any]:
 def _capability_id(meta: dict[str, Any] | None) -> str | None:
     value = (meta or {}).get(_META_KEY)
     return value.get("capability_id") if isinstance(value, dict) else None
+
+
+def _resource_result(result: Any, mime_type: str | None) -> ResourceResult:
+    """Convert what an adapter read into FastMCP resource contents."""
+    if not isinstance(result, Sequence) or isinstance(result, str | bytes):
+        return ResourceResult(contents=[ResourceContent(result, mime_type=mime_type)])
+    contents = [
+        ResourceContent(
+            base64.b64decode(item.blob)
+            if isinstance(item, types.BlobResourceContents)
+            else getattr(item, "text", item),
+            mime_type=getattr(item, "mime_type", None) or mime_type,
+        )
+        for item in result
+    ]
+    return ResourceResult(contents=contents)
 
 
 class _GatewayTool(MCPTool):
@@ -140,18 +158,49 @@ class _GatewayResource(MCPResource):
             )
         except (MCPCapabilityRouterError, TimeoutError) as error:
             raise ResourceError(_describe(error)) from error
-        if not isinstance(result, Sequence) or isinstance(result, str | bytes):
-            return ResourceResult(contents=[ResourceContent(result, mime_type=self.mime_type)])
-        contents = [
-            ResourceContent(
-                base64.b64decode(item.blob)
-                if isinstance(item, types.BlobResourceContents)
-                else getattr(item, "text", item),
-                mime_type=getattr(item, "mime_type", None) or self.mime_type,
+        return _resource_result(result, self.mime_type)
+
+
+class _GatewayResourceTemplate(MCPResourceTemplate):
+    """A resource template of a registered server, read through the runtime."""
+
+    _runtime: MCPRuntime = PrivateAttr()
+
+    @classmethod
+    def build(cls, runtime: MCPRuntime, template: ResourceTemplate) -> _GatewayResourceTemplate:
+        from mcp.shared.uri_template import UriTemplate
+
+        names = UriTemplate.parse(template.uri_template).variable_names
+        component = cls(
+            uri_template=template.uri_template,
+            name=template.name,
+            title=template.title,
+            description=template.description or None,
+            mime_type=template.mime_type or "text/plain",
+            parameters={
+                "type": "object",
+                "properties": {name: {"type": "string"} for name in names},
+            },
+            tags=set(template.tags),
+            meta=_meta(template),
+        )
+        component._runtime = runtime
+        return component
+
+    async def _read(self, uri: str, params: dict[str, Any]) -> ResourceResult:  # noqa: ARG002
+        """Read the resource that `params` name through the runtime."""
+        capability_id = _capability_id(self.meta)
+        values = {
+            name: tuple(map(str, value)) if isinstance(value, list | tuple) else str(value)
+            for name, value in params.items()
+        }
+        try:
+            result = await self._runtime.read_resource_template(
+                ResourceTemplateRequest(capability_id=str(capability_id), arguments=values)
             )
-            for item in result
-        ]
-        return ResourceResult(contents=contents)
+        except (MCPCapabilityRouterError, TimeoutError) as error:
+            raise ResourceError(_describe(error)) from error
+        return _resource_result(result, self.mime_type)
 
 
 class _GatewayPrompt(MCPPrompt):
@@ -205,9 +254,10 @@ class RouterProvider(Provider):
 
     Tools and prompts are named `{server_id}_{name}`, as `MCPRuntime.route_tools`
     names tools of several servers, so names never collide. Resources keep their
-    URIs; when several servers offer the same URI, the server registered first
-    serves it. Every call runs through the runtime, so the resilience pipeline,
-    interceptors, metrics, and health tracking apply. The listing follows the
+    URIs, and resource templates their URI templates; when several servers offer
+    the same one, the server registered first serves it. Every call runs through
+    the runtime, so the resilience pipeline, interceptors, metrics, and health
+    tracking apply. The listing follows the
     registry, so refreshed servers show up without restarting the gateway.
 
     `MCPRuntime.as_mcp_server` builds a server with this provider; add it to a
@@ -268,6 +318,15 @@ class RouterProvider(Provider):
             if str(component.uri) == uri:
                 return component
         return None
+
+    async def _list_resource_templates(self) -> Sequence[MCPResourceTemplate]:
+        seen: set[str] = set()
+        components: list[MCPResourceTemplate] = []
+        for template in await self._capabilities(CapabilityType.RESOURCE_TEMPLATE):
+            if isinstance(template, ResourceTemplate) and template.uri_template not in seen:
+                seen.add(template.uri_template)
+                components.append(_GatewayResourceTemplate.build(self._runtime, template))
+        return components
 
     async def _list_prompts(self) -> Sequence[MCPPrompt]:
         return [

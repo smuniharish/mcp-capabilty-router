@@ -88,7 +88,9 @@ A tool that reports an error raises `ToolExecutionError`. HTTP 401 raises
 
 Subclass the `MCPAdapter` ABC (`connect`, `close`, `list_tools`,
 `list_resources`, `list_prompts`, `call_tool`, `read_resource`, `get_prompt`) with
-MCP SDK types for listings, and register a factory:
+MCP SDK types for listings, and register a factory. Optionally override
+`list_resource_templates`, and `changes`, an async generator of the `CapabilityType`
+of each list the service announces as changed, used by `on_server_change`:
 
 ```python
 await runtime.register(

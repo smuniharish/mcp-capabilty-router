@@ -43,6 +43,29 @@ an example needs, such as `pip install "mcp-capability-router[langchain]"`.
 | [`22_any_framework.py`](22_any_framework.py) | Routed tools for any framework, here the plain OpenAI SDK. | |
 | [`23_gateway_agent.py`](23_gateway_agent.py) | A LangChain agent that searches and calls tools through the gateway. | `langchain` |
 | [`24_browser_automation.py`](24_browser_automation.py) | Routing among the tools of the Playwright MCP server. | |
+| [`25_official_servers.py`](25_official_servers.py) | The official Git, Fetch, and Everything servers in one registry, with a template and change announcements. | |
+| [`26_dynamic_discovery.py`](26_dynamic_discovery.py) | Servers that add and remove tools, servers that come and go, and bursts of change events. | |
+| [`27_end_to_end.py`](27_end_to_end.py) | A support desk: retrieval, retries, approval, a tenant-partitioned cache, tracing, and the gateway. | `otel` |
+
+## Features by example
+
+| Feature | Examples |
+| --- | --- |
+| Retrieval of tools, resources, templates, and prompts | 01, 02, 15, 25, 27 |
+| Semantic and reranked retrieval, durable index | 08, 18 |
+| Lazy registration and isolated runtimes | 03 |
+| Refresh policies and change events | 04, 26 |
+| Server change announcements (`on_server_change`) | 25, 26, 27 |
+| Resource templates | 25, 26 |
+| Retries, circuits, timeouts, rate limits, health | 05, 27 |
+| Interceptors | 05, 27 |
+| Result caching, partitioned by caller | 17, 19, 27 |
+| Metrics and OpenTelemetry tracing | 06, 16, 27 |
+| SQLite, PostgreSQL, and Redis state | 07, 13, 17 |
+| LangChain, LangGraph, DeepAgents, swarms | 09, 10, 11, 12, 23 |
+| Any framework through plain tool descriptions | 22 |
+| MCP gateway and code mode | 20, 21, 23, 27 |
+| Official servers over stdio | 14, 24, 25 |
 
 ## Examples with external requirements
 
@@ -59,6 +82,7 @@ These examples run only when their environment variable is set:
 | `18_durable_index.py` | `MCP_ROUTER_EXAMPLE_EMBEDDINGS`, optional `MCP_ROUTER_EXAMPLE_QDRANT_URL` | As for example 08; a Qdrant server to share the index |
 | `22_any_framework.py` | `MCP_ROUTER_EXAMPLE_OPENAI_MODEL`, such as `gpt-5.4-mini` | `OPENAI_API_KEY`, optionally `OPENAI_BASE_URL` |
 | `24_browser_automation.py` | `MCP_ROUTER_EXAMPLE_BROWSER`, such as `chromium` or `msedge` | Node.js with `npx` and a browser Playwright can drive |
+| `25_official_servers.py` | `MCP_ROUTER_EXAMPLE_OFFICIAL_SERVERS=1` | uv with `uvx`, Node.js with `npx`, and network access; behind a TLS-intercepting proxy, `SSL_CERT_FILE` |
 
 LangChain models and embeddings are created with `init_chat_model` and
 `init_embeddings`, so the provider reads its usual environment variables, such as

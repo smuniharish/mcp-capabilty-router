@@ -77,10 +77,9 @@ Redis circuit storage, and `all` for every one of them, such as
 `pip install "mcp-capability-router[langchain,otel]"`. Configure resilience with `MCPRuntime(RuntimeConfig(resilience=ResiliencePolicy(...)))`;
 individual registrations can supply their own policy.
 
-Router tool spans include arguments and results by default when tracing is
-configured. These may contain sensitive data; set
-`RuntimeConfig(telemetry=OpenTelemetryConfig(capture_tool_content=False))` to omit them
-from router spans.
+Router spans leave out tool arguments and results, which may contain sensitive
+data; set `RuntimeConfig(telemetry=OpenTelemetryConfig(capture_tool_content=True))` to
+record them.
 
 ## Quick start
 

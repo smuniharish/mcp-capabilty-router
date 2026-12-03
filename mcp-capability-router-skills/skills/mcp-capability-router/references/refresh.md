@@ -13,7 +13,8 @@ removed. A failed discovery never removes capabilities.
 | `on_register=True` | The server must be ready when registration returns. A failed refresh fails the registration and leaves nothing registered. |
 | `on_query_miss=True` | Requests may need tools that were added since the last refresh. |
 | `interval=seconds` | As a safety net; every refresh lists the whole server. |
-| `change_events=queue_or_async_iterable` | The server or another system announces changes. |
+| `on_server_change=True` | The server announces list changes with MCP notifications. |
+| `change_events=queue_or_async_iterable` | Another system, such as a deployment webhook, announces changes. |
 
 Without a policy, the application must call `refresh`.
 
@@ -26,41 +27,32 @@ await runtime.register(
 )
 ```
 
-Refreshes triggered by query misses, intervals, and change events never raise; they
-log failures as warnings on the `mcp_capability_router` logger.
+Refreshes triggered by query misses, intervals, announcements, and change events
+never raise; they log failures as warnings on the `mcp_capability_router` logger.
 
-## Forward list_changed notifications
+## Refresh on list_changed notifications
 
 ```python
-import asyncio
-
-from fastmcp import Client
-from fastmcp.client.messages import MessageHandler
-from mcp import types
-
-
-class CatalogChanges(MessageHandler):
-    def __init__(self, queue: asyncio.Queue[object]) -> None:
-        super().__init__()
-        self._queue = queue
-
-    async def on_tool_list_changed(self, message: types.ToolListChangedNotification) -> None:
-        self._queue.put_nowait(message)
-
-
-changes: asyncio.Queue[object] = asyncio.Queue()
-client = Client("https://plugins.example.com/mcp", message_handler=CatalogChanges(changes))
 await runtime.register(
     RegisterServerRequest(
         server_id="plugins",
-        target=client,
-        refresh=RefreshPolicy(on_register=True, change_events=changes),
+        target="https://plugins.example.com/mcp",
+        refresh=RefreshPolicy(on_register=True, on_server_change=True),
     )
 )
 ```
 
-Notifications arrive only while the session is open; `on_register` opens it. Items
-that arrive during a refresh trigger one more refresh, not one each.
+- The runtime connects at registration and listens: through `subscriptions/listen` on
+  MCP 2026-07-28, and through the client's message handler on earlier connections.
+  A `message_handler` in `client_options` still receives every message.
+- A prebuilt `fastmcp.Client` on an earlier connection reports nothing; forward its
+  notifications to a queue passed as `change_events` instead.
+- After each reconnection the runtime listens again and refreshes once to catch up.
+  A lost stream replaces the connection; other failures retry with backoff from 1 to
+  30 seconds, logged as warnings.
+- Announcements or change events that arrive during a refresh trigger one more
+  refresh, not one each.
+- Custom adapters report announcements by overriding `MCPAdapter.changes`.
 
 ## Manual and targeted refreshes
 

@@ -60,6 +60,7 @@ from .inputs import (
     RefreshServersRequest,
     RegisterServerRequest,
     ResolveToolRequest,
+    ResourceTemplateRequest,
     RetrieveRequest,
     RouteToolsRequest,
     ServerRequest,
@@ -71,6 +72,7 @@ from .interceptors import (
     ResultCacheStore,
     ToolResultCache,
     ToolResultCacheConfig,
+    caller_partition,
 )
 from .models import (
     Capability,
@@ -79,6 +81,7 @@ from .models import (
     Prompt,
     PromptArgument,
     Resource,
+    ResourceTemplate,
     Tool,
     capability_server_id,
     make_capability_id,
@@ -87,6 +90,7 @@ from .otel import OpenTelemetryConfig, TracingMode
 from .refresh import RefreshEventSource, RefreshPolicy
 from .registry import InMemoryRegistry
 from .resilience import (
+    TRANSIENT_FAILURES,
     FailureCategory,
     ResiliencePolicy,
     categorize_failure,
@@ -101,6 +105,7 @@ __version__ = VERSION
 logging.getLogger(__name__).addHandler(logging.NullHandler())
 
 __all__ = [
+    "TRANSIENT_FAILURES",
     "AdapterFactory",
     "AuthenticationError",
     "AuthorizationError",
@@ -154,6 +159,8 @@ __all__ = [
     "ResolveToolRequest",
     "Resource",
     "ResourceReadError",
+    "ResourceTemplate",
+    "ResourceTemplateRequest",
     "ResultCacheStore",
     "RetrieveRequest",
     "RouteToolsRequest",
@@ -177,6 +184,7 @@ __all__ = [
     "ToolResultCacheConfig",
     "TracingMode",
     "__version__",
+    "caller_partition",
     "capability_server_id",
     "categorize_failure",
     "document_text",

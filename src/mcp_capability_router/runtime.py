@@ -32,6 +32,7 @@ from ._internal.naming import qualified_tool_name, split_qualified_tool_name
 from ._internal.pipeline import OperationPipeline
 from ._internal.servers import ServerHandle
 from ._internal.sources import CapabilitySource, RegistryOperation
+from ._internal.templates import expand_template
 from .adapters import FastMCPAdapter, FastMCPConfig
 from .config import RuntimeConfig
 from .contracts import (
@@ -60,6 +61,7 @@ from .inputs import (
     RefreshServersRequest,
     RegisterServerRequest,
     ResolveToolRequest,
+    ResourceTemplateRequest,
     RetrieveRequest,
     RouteToolsRequest,
     ServerRequest,
@@ -72,6 +74,7 @@ from .models import (
     HealthState,
     Prompt,
     Resource,
+    ResourceTemplate,
     Tool,
     capability_server_id,
     make_capability_id,
@@ -81,7 +84,14 @@ from .retrieval import LoomRetriever
 from .tools import RoutedTool
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Mapping, Sequence
+    from collections.abc import (
+        AsyncIterable,
+        Awaitable,
+        Callable,
+        Collection,
+        Mapping,
+        Sequence,
+    )
 
     from fastmcp import FastMCP
 
@@ -90,6 +100,10 @@ if TYPE_CHECKING:
     from .resilience import ResiliencePolicy
 
 logger = logging.getLogger("mcp_capability_router")
+
+# Delays before listening again to a server whose announcements failed.
+_LISTEN_RETRY_DELAY = 1.0
+_LISTEN_RETRY_MAX_DELAY = 30.0
 
 
 @dataclass(slots=True)
@@ -115,6 +129,34 @@ async def _cancel(task: asyncio.Task[None]) -> None:
     task.cancel()
     with contextlib.suppress(asyncio.CancelledError):
         await task
+
+
+async def _relay_changes(
+    adapter: MCPAdapter,
+    retired: asyncio.Event,
+    changes: asyncio.Queue[None],
+    heard: Callable[[], None],
+) -> None:
+    """Queue one item for each announcement of `adapter` until it is retired."""
+
+    async def relay() -> None:
+        async with contextlib.aclosing(adapter.changes()) as announcements:
+            async for _ in announcements:
+                heard()
+                changes.put_nowait(None)
+        # The adapter cannot announce changes; its successor may.
+        await retired.wait()
+
+    relaying = asyncio.create_task(relay())
+    replaced = asyncio.create_task(retired.wait())
+    try:
+        await asyncio.wait((relaying, replaced), return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for task in (relaying, replaced):
+            task.cancel()
+        await asyncio.gather(relaying, replaced, return_exceptions=True)
+    if not relaying.cancelled() and (error := relaying.exception()) is not None:
+        raise error
 
 
 def _unsubscribe(publisher: EventPublisher, handler: EventHandlerLike) -> None:
@@ -261,7 +303,7 @@ class MCPRuntime:
             engine = RefreshEngine(
                 RefreshEngineConfig(
                     source=source,
-                    operation=RegistryOperation(self.registry),
+                    operation=RegistryOperation(self.registry, self._forget),
                     **_present(
                         fingerprint=policy.fingerprint,
                         store=store,
@@ -302,6 +344,19 @@ class MCPRuntime:
                         name=f"mcp-capability-router:{server_id}:change-events",
                     )
                     server.stack.push_async_callback(_cancel, task)
+                if policy.on_server_change:
+                    changes: asyncio.Queue[None] = asyncio.Queue()
+                    for task in (
+                        asyncio.create_task(
+                            self._watch(server_id, changes),
+                            name=f"mcp-capability-router:{server_id}:server-change-refreshes",
+                        ),
+                        asyncio.create_task(
+                            self._listen(handle, changes),
+                            name=f"mcp-capability-router:{server_id}:server-changes",
+                        ),
+                    ):
+                        server.stack.push_async_callback(_cancel, task)
                 self._ensure_registering(server_id, server)
             except BaseException:
                 server.active = False
@@ -317,7 +372,9 @@ class MCPRuntime:
     async def unregister(self, request: ServerRequest) -> None:
         """Stop a server's automatic refreshes, close it, and forget its capabilities.
 
-        A registration of the server that is still in progress is undone. The ID
+        A registration of the server that is still in progress is undone.
+        Operations already running on the server finish before its adapter
+        closes; new ones are refused. The ID
         can be registered again once this method returns. In a registry shared by
         several processes, the capabilities are removed for every process.
 
@@ -501,6 +558,32 @@ class MCPRuntime:
             lambda adapter: adapter.read_resource(resource.uri),
         )
 
+    async def read_resource_template(self, request: ResourceTemplateRequest) -> Any:
+        """Read the resource that a resource template names for the given values.
+
+        Returns:
+            Whatever the adapter returns; the MCP resource contents for
+            `FastMCPAdapter`.
+
+        Raises:
+            CapabilityNotFoundError: If the resource template is unknown.
+            CapabilityTypeError: If the capability is not a resource template.
+            InvalidRequestError: If the URI template is malformed, or the
+                arguments lack a required variable or name an unknown one.
+            CircuitOpenError: If the circuit of the server is open.
+            ServerError: If the server operation fails.
+            RuntimeClosedError: If the runtime is closed.
+        """
+        template = await self._typed(request.capability_id, ResourceTemplate)
+        values = dict(request.arguments)
+        uri = expand_template(template, values)
+        return await self._operate(
+            template,
+            Operation.READ_RESOURCE,
+            values,
+            lambda adapter: adapter.read_resource(uri),
+        )
+
     async def get_prompt(self, request: PromptRequest) -> Any:
         """Render a prompt.
 
@@ -674,12 +757,14 @@ class MCPRuntime:
     async def close(self) -> None:
         """Stop refreshing, then close every server, the registry, and the retriever.
 
-        Running refreshes and registrations in progress are awaited; the
-        registrations are undone. Capabilities stay in external registries. The
-        registry, the retriever, and the circuit breakers are released even if
-        closing the servers fails or is cancelled, so bounding the shutdown with
-        `async with asyncio.timeout(10): await runtime.close()` still releases
-        them. Calling `close` again has no effect.
+        New operations are refused at once. Operations already running finish on
+        their adapters, which close afterwards. Running refreshes and
+        registrations in progress are awaited; the registrations are undone.
+        Capabilities stay in external registries. Bound the wait with
+        `async with asyncio.timeout(10): await runtime.close()`: when the
+        timeout cancels `close`, the adapters still in use close immediately,
+        and the registry, the retriever, and the circuit breakers are still
+        released. Calling `close` again has no effect.
 
         Raises:
             ExceptionGroup: If closing some servers, the registry, or the retriever
@@ -765,12 +850,19 @@ class MCPRuntime:
         return await self._pipeline.run(context, lambda: self._use(handle, use))
 
     async def _use[T](self, handle: ServerHandle, use: Callable[[MCPAdapter], Awaitable[T]]) -> T:
-        adapter = await handle.adapter()
+        broken: MCPAdapter | None = None
         try:
-            return await use(adapter)
-        except (ServerConnectionError, ConnectionError):
-            await handle.discard(adapter)
-            raise
+            async with handle.lease() as adapter:
+                try:
+                    return await use(adapter)
+                except (ServerConnectionError, ConnectionError):
+                    broken = adapter
+                    raise
+        finally:
+            # Retired after the lease is released, so it closes once the other
+            # operations on it finish.
+            if broken is not None:
+                await handle.discard(broken)
 
     async def _discover(self, handle: ServerHandle) -> Sequence[Capability]:
         server_id = handle.server_id
@@ -813,6 +905,7 @@ class MCPRuntime:
             logger.exception("Automatic %s refresh of server %r failed", trigger, server_id)
 
     async def _watch(self, server_id: str, events: RefreshEventSource) -> None:
+        # A burst of events that arrives during a refresh causes one more refresh.
         try:
             if isinstance(events, asyncio.Queue):
                 while True:
@@ -827,10 +920,73 @@ class MCPRuntime:
                         for _ in range(received):
                             events.task_done()
             else:
-                async for _ in events:
-                    await self._background_refresh(server_id, TriggerSource.EVENT)
+                await self._watch_iterable(server_id, events)
         except Exception:
             logger.exception("The change events of server %r failed", server_id)
+
+    async def _watch_iterable(self, server_id: str, events: AsyncIterable[object]) -> None:
+        changed = asyncio.Event()
+        wake = asyncio.Event()
+
+        async def read() -> None:
+            async for _ in events:
+                changed.set()
+                wake.set()
+
+        reader = asyncio.create_task(read())
+        reader.add_done_callback(lambda _: wake.set())
+        try:
+            while True:
+                if changed.is_set():
+                    changed.clear()
+                    await self._background_refresh(server_id, TriggerSource.EVENT)
+                elif reader.done():
+                    break
+                else:
+                    wake.clear()
+                    await wake.wait()
+            await reader
+        finally:
+            if not reader.done():
+                reader.cancel()
+                await asyncio.gather(reader, return_exceptions=True)
+
+    async def _listen(self, handle: ServerHandle, changes: asyncio.Queue[None]) -> None:
+        # Listens to each adapter of the server in turn, until the server closes.
+        delay = _LISTEN_RETRY_DELAY
+
+        def heard() -> None:
+            # The server announces again, so a later failure starts a new backoff.
+            nonlocal delay
+            delay = _LISTEN_RETRY_DELAY
+
+        resumed = False
+        while True:
+            broken: MCPAdapter | None = None
+            try:
+                async with handle.observe() as (adapter, retired):
+                    if resumed:
+                        # Announcements are not replayed, so catch up on any missed.
+                        changes.put_nowait(None)
+                    resumed = True
+                    try:
+                        await _relay_changes(adapter, retired, changes, heard)
+                    except (ServerConnectionError, ConnectionError):
+                        broken = adapter
+                        raise
+            except ServerNotFoundError:
+                return
+            except Exception as error:
+                if broken is not None:
+                    await handle.discard(broken)
+                logger.warning(
+                    "Listening to the changes of server %r failed, retrying in %.0f s: %s",
+                    handle.server_id,
+                    delay,
+                    error,
+                )
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, _LISTEN_RETRY_MAX_DELAY)
 
     def _ensure_available(self, server_id: str) -> None:
         existing = self._servers.get(server_id)
@@ -884,9 +1040,11 @@ class MCPRuntime:
         """
         ids = {capability.capability_id for capability in discovered}
         stored = await self.registry.list(server_id=server_id)
-        for capability in stored:
-            if capability.capability_id not in ids:
-                await self.registry.remove(capability.capability_id)
+        dropped = [c.capability_id for c in stored if c.capability_id not in ids]
+        for capability_id in dropped:
+            await self.registry.remove(capability_id)
+        if dropped:
+            await self._forget(dropped)
         if restore:
             known = {capability.capability_id for capability in stored}
             missing = [c for c in discovered if c.capability_id not in known]
@@ -907,7 +1065,23 @@ class MCPRuntime:
             self._pipeline.remove_server(server_id)
             try:
                 if forget:
+                    stored = await self.registry.list(server_id=server_id)
                     await self.registry.remove_server(server_id)
+                    await self._forget([c.capability_id for c in stored])
             finally:
                 # The entry reserved the ID until now; it cannot have been replaced.
                 del self._servers[server_id]
+
+    async def _forget(self, capability_ids: Collection[str]) -> None:
+        # Candidates come from the registry, so a stale index entry is never
+        # returned; a failure only delays reclaiming its space.
+        if not capability_ids:
+            return
+        try:
+            await self.retriever.forget(capability_ids)
+        except Exception:
+            logger.warning(
+                "The retriever failed to forget %d removed capabilities",
+                len(capability_ids),
+                exc_info=True,
+            )

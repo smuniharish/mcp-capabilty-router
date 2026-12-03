@@ -2,21 +2,24 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Mapping
+import asyncio
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Self, cast
 
 from fastmcp import Client, FastMCP
 from fastmcp.client.transports import ClientTransport
-from pydantic import model_validator
+from pydantic import Field, model_validator
 
 from ._internal.model import FrozenModel
-from ._internal.translation import translated
+from ._internal.translation import translate_error, translated
 from .contracts import MCPAdapter
 from .errors import InvalidRequestError, ToolExecutionError
+from .models import CapabilityType
 
 if TYPE_CHECKING:
     from fastmcp.client.client import CallToolResult
+    from fastmcp.client.messages import MessageHandlerT
     from mcp import types
 
 type FastMCPTarget = Client[Any] | ClientTransport | FastMCP | str | Path | Mapping[str, Any]
@@ -33,13 +36,15 @@ class FastMCPConfig(FrozenModel):
             given with a prebuilt `fastmcp.Client`, which is configured already.
     """
 
-    target: FastMCPTarget
-    """A `fastmcp.Client`, or anything a `fastmcp.Client` accepts."""
+    target: FastMCPTarget = Field(repr=False)
+    """A `fastmcp.Client`, or anything a `fastmcp.Client` accepts. Left out of the
+    `repr`, since it may hold credentials."""
 
-    client_options: Mapping[str, Any] = {}
+    client_options: Mapping[str, Any] = Field(default={}, repr=False)
     """Keyword arguments of the `fastmcp.Client` created for `target`, such as
     `auth`, `timeout`, `init_timeout`, `client_info`, `roots`, or the sampling,
-    elicitation, logging, progress, and message handlers."""
+    elicitation, logging, progress, and message handlers. Left out of the `repr`,
+    since it may hold credentials."""
 
     @model_validator(mode="after")
     def _options_need_a_target(self) -> Self:
@@ -76,16 +81,25 @@ class FastMCPAdapter(MCPAdapter):
 
     FastMCP, MCP, and transport errors are translated into the router's
     `ServerError` subclasses, so the resilience pipeline classifies them.
+
+    `changes` reports the server's list-changed notifications: through a
+    `subscriptions/listen` stream on MCP 2026-07-28 connections, and through the
+    client's message handler on earlier ones, where the application's own
+    `message_handler` still receives every message. A prebuilt `fastmcp.Client`
+    keeps its message handler, so on earlier connections it reports no changes.
     """
 
     def __init__(self, config: FastMCPConfig) -> None:
         """Create an adapter that connects as `config` describes."""
         target = config.target
-        self._client: Client[Any] = (
-            target
-            if isinstance(target, Client)
-            else Client(cast("Any", target), **config.client_options)
-        )
+        self._relay: _ChangeRelay | None = None
+        if isinstance(target, Client):
+            self._client: Client[Any] = target
+        else:
+            options = dict(config.client_options)
+            self._relay = _ChangeRelay(options.get("message_handler"))
+            options["message_handler"] = self._relay
+            self._client = Client(cast("Any", target), **options)
         self._connected = False
 
     @property
@@ -115,9 +129,64 @@ class FastMCPAdapter(MCPAdapter):
         """Return the resources of the server, without reading them."""
         return await self._list("resources", self._client.list_resources)
 
+    async def list_resource_templates(self) -> list[types.ResourceTemplate]:
+        """Return the resource templates of the server."""
+        return await self._list("resources", self._client.list_resource_templates)
+
     async def list_prompts(self) -> list[types.Prompt]:
         """Return the prompts of the server."""
         return await self._list("prompts", self._client.list_prompts)
+
+    async def changes(self) -> AsyncGenerator[CapabilityType, None]:
+        """Yield the kind of capability whose list the server announces as changed.
+
+        Only the lists whose changes the server offers to announce are watched;
+        the iteration ends at once if there are none.
+
+        Raises:
+            ServerConnectionError: If the stream of announcements is lost.
+        """
+        from mcp.client.subscriptions import (
+            ListenNotSupportedError,
+            PromptsListChanged,
+            ResourcesListChanged,
+            ToolsListChanged,
+        )
+
+        kinds: dict[type[object], CapabilityType] = {
+            ToolsListChanged: CapabilityType.TOOL,
+            ResourcesListChanged: CapabilityType.RESOURCE,
+            PromptsListChanged: CapabilityType.PROMPT,
+        }
+        capabilities = self._client.server_capabilities
+        watched = {
+            kind: capabilities is None
+            or bool(getattr(getattr(capabilities, kind), "list_changed", False))
+            for kind in _LISTS
+        }
+        if not any(watched.values()):
+            return
+        try:
+            async with self._client.listen(
+                tools_list_changed=watched["tools"],
+                resources_list_changed=watched["resources"],
+                prompts_list_changed=watched["prompts"],
+            ) as subscription:
+                async for event in subscription:
+                    kind = kinds.get(type(event))
+                    if kind is not None:
+                        yield kind
+        except ListenNotSupportedError:
+            if self._relay is None:
+                return
+            while True:
+                for kind in await self._relay.wait():
+                    yield kind
+        except Exception as error:
+            replacement = translate_error(error)
+            if replacement is error:
+                raise
+            raise replacement from error
 
     async def call_tool(self, name: str, arguments: Mapping[str, Any]) -> CallToolResult:
         """Call the tool `name` and return its result.
@@ -169,6 +238,51 @@ class FastMCPAdapter(MCPAdapter):
             if isinstance(cause, MCPError) and cause.error.code == types.METHOD_NOT_FOUND:
                 return []
             raise
+
+
+_LISTS = ("tools", "resources", "prompts")
+
+
+class _ChangeRelay:
+    """The message handler of a client created by `FastMCPAdapter`.
+
+    Passes every message on to the application's handler, and records the lists
+    that the server announces as changed on connections without
+    `subscriptions/listen`.
+    """
+
+    def __init__(self, handler: MessageHandlerT | None) -> None:
+        self._handler = handler
+        self._changed: set[CapabilityType] = set()
+        self._signal = asyncio.Event()
+
+    async def __call__(self, message: types.ServerNotification | Exception) -> None:
+        from mcp import types
+
+        match message:
+            case types.ToolListChangedNotification():
+                self._announce(CapabilityType.TOOL)
+            case types.ResourceListChangedNotification():
+                self._announce(CapabilityType.RESOURCE)
+            case types.PromptListChangedNotification():
+                self._announce(CapabilityType.PROMPT)
+            case _:
+                pass
+        if self._handler is not None:
+            await self._handler(message)
+
+    def _announce(self, kind: CapabilityType) -> None:
+        # A set, so announcements nobody reads take no more than one entry a kind.
+        self._changed.add(kind)
+        self._signal.set()
+
+    async def wait(self) -> list[CapabilityType]:
+        """Wait for announcements, and return the kinds announced since the last call."""
+        await self._signal.wait()
+        self._signal.clear()
+        changed = sorted(self._changed)
+        self._changed.clear()
+        return changed
 
 
 def _error_text(result: CallToolResult) -> str:

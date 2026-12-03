@@ -25,6 +25,8 @@ Every runtime operation takes one frozen request model. Invalid field values rai
 
 ::: mcp_capability_router.ExecuteRequest
 
+::: mcp_capability_router.ResourceTemplateRequest
+
 ::: mcp_capability_router.PromptRequest
 
 ::: mcp_capability_router.ToolRequest

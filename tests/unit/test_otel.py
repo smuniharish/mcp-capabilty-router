@@ -23,13 +23,14 @@ from mcp_capability_router import (
     PromptRequest,
     RefreshPolicy,
     RegisterServerRequest,
+    ResourceTemplateRequest,
     RuntimeConfig,
     ServerRequest,
     ToolExecutionError,
     TracingMode,
 )
 from mcp_capability_router.otel import INSTRUMENTATION_NAME, OpenTelemetryInterceptor
-from tests.support import FakeAdapter, mcp_prompt, mcp_resource, mcp_tool
+from tests.support import FakeAdapter, mcp_prompt, mcp_resource, mcp_template, mcp_tool
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -95,6 +96,7 @@ def adapter() -> FakeAdapter:
         tools=[mcp_tool("search", "Search records")],
         resources=[mcp_resource("file:///guide.md", "guide")],
         prompts=[mcp_prompt("summarize")],
+        templates=[mcp_template("crm://{customer}", "customer")],
     )
 
 
@@ -130,6 +132,12 @@ async def test_operations_are_traced_by_default(exporter: InMemorySpanExporter) 
             CapabilityRequest(capability_id="crm:resource:file:///guide.md")
         )
         await runtime.get_prompt(PromptRequest(capability_id="crm:prompt:summarize"))
+        await runtime.read_resource_template(
+            ResourceTemplateRequest(
+                capability_id="crm:resource_template:crm://{customer}",
+                arguments={"customer": "ada@example.com"},
+            )
+        )
     spans = {span.name: span for span in exporter.get_finished_spans()}
     assert set(spans) == {
         "initialize crm",
@@ -137,7 +145,11 @@ async def test_operations_are_traced_by_default(exporter: InMemorySpanExporter) 
         "tools/call search",
         "resources/read file:///guide.md",
         "prompts/get summarize",
+        "resources/read crm://{customer}",
     }
+    template = dict(spans["resources/read crm://{customer}"].attributes or {})
+    assert template["mcp_capability_router.resource.uri_template"] == "crm://{customer}"
+    assert "ada@example.com" not in str(template)
     call = spans["tools/call search"]
     assert call.kind is SpanKind.CLIENT
     assert call.instrumentation_scope is not None
@@ -149,8 +161,6 @@ async def test_operations_are_traced_by_default(exporter: InMemorySpanExporter) 
         "gen_ai.tool.name": "search",
         "gen_ai.operation.name": "execute_tool",
         "mcp_capability_router.capability_id": "crm:tool:search",
-        "gen_ai.tool.call.arguments": '{"q":"secret"}',
-        "gen_ai.tool.call.result": '{"tool":"search","arguments":{"q":"secret"}}',
     }
     attributes = spans["resources/read file:///guide.md"].attributes or {}
     assert attributes["mcp.resource.uri"] == "file:///guide.md"
@@ -169,8 +179,29 @@ async def test_failures_are_recorded(exporter: InMemorySpanExporter) -> None:
     assert span.status.description == "bad input"
     assert (span.attributes or {})["error.type"] == "ToolExecutionError"
     assert [event.name for event in span.events] == ["exception"]
-    assert (span.attributes or {})["gen_ai.tool.call.arguments"] == "{}"
-    assert "gen_ai.tool.call.result" not in (span.attributes or {})
+    assert "gen_ai.tool.call.arguments" not in (span.attributes or {})
+
+
+async def test_recorded_failures_keep_url_credentials_out(
+    exporter: InMemorySpanExporter,
+) -> None:
+    error = ToolExecutionError("failed at https://user:s3cr3t@crm.example.com/mcp?key=s3cr3t")
+    error.__cause__ = OSError("cannot reach https://user:s3cr3t@crm.example.com/mcp")
+    failing = adapter()
+    failing.failures["call_tool"] = [error]
+    async with MCPRuntime(telemetry(exporter)) as runtime:
+        await register(runtime, adapter_factory=lambda: failing)
+        with pytest.raises(ToolExecutionError):
+            await runtime.execute(ExecuteRequest(capability_id=SEARCH))
+    span = next(s for s in exporter.get_finished_spans() if s.name == "tools/call search")
+    [event] = span.events
+    attributes = dict(event.attributes or {})
+    assert attributes["exception.message"] == "failed at https://crm.example.com/mcp"
+    stacktrace = attributes["exception.stacktrace"]
+    assert isinstance(stacktrace, str)
+    assert "cannot reach https://crm.example.com/mcp" in stacktrace
+    assert "s3cr3t" not in str(attributes)
+    assert span.status.description == "failed at https://crm.example.com/mcp"
 
 
 @pytest.mark.parametrize("capture", [True, False])
@@ -201,7 +232,7 @@ async def test_unserializable_content_does_not_break_tool_calls(
     exporter: InMemorySpanExporter, caplog: pytest.LogCaptureFixture
 ) -> None:
     value = object()
-    async with MCPRuntime(telemetry(exporter)) as runtime:
+    async with MCPRuntime(telemetry(exporter, capture_tool_content=True)) as runtime:
         await register(runtime, adapter_factory=adapter)
         with caplog.at_level(logging.WARNING, logger="mcp_capability_router"):
             result = await runtime.execute(
@@ -216,7 +247,7 @@ async def test_unserializable_content_does_not_break_tool_calls(
 
 async def test_custom_adapter_content_supports_datetime(exporter: InMemorySpanExporter) -> None:
     timestamp = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
-    async with MCPRuntime(telemetry(exporter)) as runtime:
+    async with MCPRuntime(telemetry(exporter, capture_tool_content=True)) as runtime:
         await register(runtime, adapter_factory=adapter)
         result = await runtime.execute(
             ExecuteRequest(capability_id=SEARCH, arguments={"at": timestamp})
@@ -232,15 +263,15 @@ async def test_custom_adapter_content_supports_datetime(exporter: InMemorySpanEx
 async def test_explicit_interceptor_controls_its_content_capture(
     exporter: InMemorySpanExporter,
 ) -> None:
-    config = OpenTelemetryConfig(tracer_provider=traced(exporter), capture_tool_content=False)
+    config = OpenTelemetryConfig(tracer_provider=traced(exporter), capture_tool_content=True)
     interceptor = OpenTelemetryInterceptor(config)
     assert interceptor.config is config
     async with MCPRuntime(RuntimeConfig(interceptors=[interceptor])) as runtime:
         await register(runtime, adapter_factory=adapter)
         await runtime.execute(ExecuteRequest(capability_id=SEARCH, arguments={"q": "private"}))
     span = next(s for s in exporter.get_finished_spans() if s.name == "tools/call search")
-    assert "gen_ai.tool.call.arguments" not in (span.attributes or {})
-    assert "gen_ai.tool.call.result" not in (span.attributes or {})
+    assert (span.attributes or {})["gen_ai.tool.call.arguments"] == '{"q":"private"}'
+    assert "gen_ai.tool.call.result" in (span.attributes or {})
 
 
 async def test_an_explicit_interceptor_replaces_the_default(
@@ -354,7 +385,7 @@ async def test_the_gateway_keeps_its_server_spans(spans: InMemorySpanExporter) -
 def test_the_default_configuration() -> None:
     assert OpenTelemetryInterceptor().config == OpenTelemetryConfig()
     config = RuntimeConfig()
-    assert (config.tracing, config.telemetry.capture_tool_content) == ("router", True)
+    assert (config.tracing, config.telemetry.capture_tool_content) == ("router", False)
 
 
 @pytest.mark.parametrize(

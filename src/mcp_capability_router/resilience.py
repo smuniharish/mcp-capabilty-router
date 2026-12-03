@@ -4,10 +4,11 @@
 retries, rate limits, circuit breakers, and concurrency. The runtime applies one
 policy to every server and accepts a replacement per server.
 
-The resilience pipeline uses `is_retryable` twice: as the default retry predicate
-that the documentation recommends, and to decide whether a failure counts toward
-the circuit breaker of a server. Failures that are not retryable prove that the
-server answered, so they never open a circuit.
+`is_retryable` is the retry predicate that the documentation recommends: only
+connection failures, timeouts, rate limits, and unavailable servers are worth
+retrying. The circuit breaker of a server counts those failures and unrecognized
+exceptions; any other failure proves that the server answered, so it never opens
+a circuit.
 """
 
 from __future__ import annotations
@@ -83,16 +84,15 @@ class FailureCategory(StrEnum):
     """Any other exception."""
 
 
-_NOT_RETRYABLE = frozenset(
+TRANSIENT_FAILURES = frozenset(
     {
-        FailureCategory.AUTHENTICATION_FAILURE,
-        FailureCategory.AUTHORIZATION_FAILURE,
-        FailureCategory.CAPABILITY_NOT_FOUND,
-        FailureCategory.INVALID_REQUEST,
-        FailureCategory.PROTOCOL_FAILURE,
-        FailureCategory.TOOL_EXECUTION_FAILURE,
+        FailureCategory.CONNECTION_FAILURE,
+        FailureCategory.TIMEOUT,
+        FailureCategory.RATE_LIMITED,
+        FailureCategory.SERVER_UNAVAILABLE,
     }
 )
+"""The categories of failures that retrying the same operation can resolve."""
 
 _CATEGORIES: tuple[tuple[type[BaseException], FailureCategory], ...] = (
     (AuthenticationError, FailureCategory.AUTHENTICATION_FAILURE),
@@ -137,12 +137,11 @@ def categorize_failure(error: BaseException) -> FailureCategory:
 def is_retryable(error: BaseException) -> bool:
     """Return whether retrying the operation that raised `error` can succeed.
 
-    Cancellation and process-control exceptions are never retryable. Neither are
-    authentication, authorization, invalid-request, capability-not-found, protocol,
-    and tool-execution failures, nor requests for a server or runtime that is
-    closed: repeating the same request fails the same way, and a tool may have
-    side effects. Every other failure, including unrecognized exceptions, is
-    retryable.
+    Only connection failures, timeouts, rate limits, and unavailable servers
+    (`TRANSIENT_FAILURES`) are retryable. Every other failure, including
+    unrecognized exceptions and errors that a tool, resource, or prompt reported,
+    is not: repeating the same request fails the same way, and a tool may have
+    side effects. Cancellation and process-control exceptions are never retryable.
 
     Use it as the predicate of a `tenacity` retry policy:
 
@@ -160,7 +159,7 @@ def is_retryable(error: BaseException) -> bool:
     """
     if not isinstance(error, Exception):
         return False
-    return categorize_failure(error) not in _NOT_RETRYABLE
+    return categorize_failure(error) in TRANSIENT_FAILURES
 
 
 class ResiliencePolicy(FrozenModel):

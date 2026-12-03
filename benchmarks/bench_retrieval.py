@@ -7,8 +7,15 @@ so its numbers measure the retriever, not a model. Set
 `MCP_ROUTER_EXAMPLE_EMBEDDINGS`, as for the examples, to add a mode with a real
 embedding model on smaller catalogs.
 
+With `--scale`, it measures `MCPRuntime.retrieve` end to end over 1,000 to
+100,000 capabilities in 50 servers: enumerating the registry, indexing, the
+median query over the whole catalog and over one server, the query after 1% of
+the capabilities changed, 16 concurrent queries, and the memory retained by the
+registry and the index.
+
 Usage:
     python benchmarks/bench_retrieval.py
+    python benchmarks/bench_retrieval.py --scale
     MCP_ROUTER_EXAMPLE_EMBEDDINGS=sentence-transformers:models/bge-m3 \
         python benchmarks/bench_retrieval.py
 """
@@ -16,14 +23,28 @@ Usage:
 from __future__ import annotations
 
 import asyncio
+import dataclasses
+import gc
 import hashlib
 import statistics
 import sys
 import time
+import tracemalloc
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from mcp_capability_router import Embedder, LoomRetriever, LoomRetrieverConfig, Tool
+from mcp_capability_router import (
+    Embedder,
+    InMemoryRegistry,
+    LoomRetriever,
+    LoomRetrieverConfig,
+    MCPAdapter,
+    MCPRuntime,
+    RegisterServerRequest,
+    RetrieveRequest,
+    RuntimeConfig,
+    Tool,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -32,6 +53,8 @@ VERBS = ("read", "write", "search", "list", "delete", "create", "update", "send"
 NOUNS = ("file", "issue", "invoice", "email", "page", "record", "branch", "image")
 QUERIES = ("search issues", "send an email", "read a file", "update the invoice")
 SIZES = (100, 1_000, 10_000)
+SCALE_SIZES = (1_000, 10_000, 50_000, 100_000)
+SERVERS = 50
 MODEL_SIZES = (100, 1_000)
 ROUNDS = 20
 
@@ -92,7 +115,91 @@ async def run(embedder: Embedder | None, size: int) -> tuple[float, float, float
     return startup * 1000, indexing * 1000, statistics.median(samples) * 1000
 
 
+def never_connects() -> MCPAdapter:
+    msg = "retrieval does not connect to servers"
+    raise RuntimeError(msg)
+
+
+def median_ms(samples: list[float]) -> float:
+    return statistics.median(samples) * 1000
+
+
+async def timed_queries(runtime: MCPRuntime, request: RetrieveRequest) -> float:
+    samples = []
+    for _ in range(ROUNDS):
+        started = time.perf_counter()
+        await runtime.retrieve(request)
+        samples.append(time.perf_counter() - started)
+    return median_ms(samples)
+
+
+async def scale(size: int) -> dict[str, float]:
+    """Measure `MCPRuntime.retrieve` end to end over `size` capabilities."""
+    tracemalloc.start()
+    baseline = tracemalloc.get_traced_memory()[0]
+    candidates = catalog(size)
+    registry = InMemoryRegistry()
+    await registry.upsert_many(candidates)
+    retriever = LoomRetriever(LoomRetrieverConfig(max_documents=size))
+    results: dict[str, float] = {}
+    async with MCPRuntime(RuntimeConfig(registry=registry, retriever=retriever)) as runtime:
+        for index in range(SERVERS):
+            await runtime.register(
+                RegisterServerRequest(server_id=f"s{index}", adapter_factory=never_connects)
+            )
+        everything = RetrieveRequest(query=QUERIES[0], limit=10)
+        started = time.perf_counter()
+        await runtime.retrieve(everything)
+        results["index ms"] = (time.perf_counter() - started) * 1000
+        gc.collect()
+        results["memory MB"] = (tracemalloc.get_traced_memory()[0] - baseline) / 2**20
+        tracemalloc.stop()
+
+        started = time.perf_counter()
+        for _ in range(ROUNDS):
+            await registry.list()
+        results["list ms"] = (time.perf_counter() - started) * 1000 / ROUNDS
+        results["query ms"] = await timed_queries(runtime, everything)
+        results["1 server ms"] = await timed_queries(
+            runtime, RetrieveRequest(query=QUERIES[1], server_id="s0", limit=10)
+        )
+
+        changed = [
+            dataclasses.replace(tool, description=f"{tool.description} Revised.")
+            for tool in candidates[::100]
+        ]
+        await registry.upsert_many(changed)
+        started = time.perf_counter()
+        await runtime.retrieve(everything)
+        results["1% changed ms"] = (time.perf_counter() - started) * 1000
+
+        started = time.perf_counter()
+        await asyncio.gather(
+            *(
+                runtime.retrieve(RetrieveRequest(query=QUERIES[i % len(QUERIES)], limit=10))
+                for i in range(16)
+            )
+        )
+        results["16 concurrent ms"] = (time.perf_counter() - started) * 1000
+    return results
+
+
 async def main() -> None:
+    if "--scale" in sys.argv:
+        columns = (
+            "list ms",
+            "index ms",
+            "query ms",
+            "1 server ms",
+            "1% changed ms",
+            "16 concurrent ms",
+            "memory MB",
+        )
+        print(f"{'capabilities':>12} " + " ".join(f"{column:>16}" for column in columns))
+        for size in SCALE_SIZES:
+            results = await scale(size)
+            print(f"{size:>12,} " + " ".join(f"{results[column]:>16.1f}" for column in columns))
+        return
     modes: list[tuple[str, Embedder | None, tuple[int, ...]]] = [
         ("lexical", None, SIZES),
         ("hybrid", HashEmbedder(), SIZES),

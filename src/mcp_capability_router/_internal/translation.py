@@ -7,6 +7,7 @@ translating once a client exists, so they are imported on first use.
 from __future__ import annotations
 
 import functools
+import re
 from typing import TYPE_CHECKING
 
 from ..errors import (
@@ -53,6 +54,24 @@ def _codes() -> tuple[frozenset[int], frozenset[int], int, int]:
     return invalid, protocol, types.CONNECTION_CLOSED, types.REQUEST_TIMEOUT
 
 
+_URL = re.compile(
+    r"(?P<scheme>[a-zA-Z][\w+.-]*://)(?:[^/\s'\"@]*@)?(?P<rest>[^\s'\"?#]*)(?:\?[^\s'\"#]*)?"
+)
+
+
+def redact_urls(message: str) -> str:
+    """Remove the user information and query strings of the URLs in `message`.
+
+    Transport errors name the URL they failed on, and server URLs often carry
+    credentials as `user:password@` or as query parameters such as `api_key`.
+    """
+    return _URL.sub(r"\g<scheme>\g<rest>", message)
+
+
+def _transport(error: BaseException) -> str:
+    return redact_urls(str(error)) or type(error).__name__
+
+
 def _causes(error: BaseException) -> Iterator[BaseException]:
     seen: set[int] = set()
     current: BaseException | None = error
@@ -97,6 +116,7 @@ def _translate_one(error: BaseException) -> Exception | None:
     import anyio
     import httpx2
     from fastmcp import exceptions as fastmcp_errors
+    from mcp.client.subscriptions import SubscriptionLost
     from mcp.shared.exceptions import MCPError
 
     match error:
@@ -119,17 +139,18 @@ def _translate_one(error: BaseException) -> Exception | None:
         case MCPError():
             return _from_mcp_error(error)
         case httpx2.HTTPStatusError():
-            return _from_status(error.response.status_code, str(error))
+            return _from_status(error.response.status_code, _transport(error))
         case httpx2.TimeoutException() | TimeoutError():
-            return TimeoutError(str(error))
+            return TimeoutError(_transport(error))
         case (
-            httpx2.TransportError()
+            SubscriptionLost()
+            | httpx2.TransportError()
             | anyio.BrokenResourceError()
             | anyio.ClosedResourceError()
             | anyio.EndOfStream()
             | OSError()
         ):
-            return ServerConnectionError(str(error) or type(error).__name__)
+            return ServerConnectionError(_transport(error))
         case _:
             return None
 

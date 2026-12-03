@@ -14,7 +14,7 @@ from mcp_capability_router.integrations.langchain import CapabilityRoutingMiddle
 | Page | Contents |
 | --- | --- |
 | [Runtime](runtime.md) | `MCPRuntime`, `RuntimeConfig`, `RoutedTool`, and the request models such as `RegisterServerRequest` and `RetrieveRequest` |
-| [Capabilities](models.md) | `Capability`, `Tool`, `Resource`, `Prompt`, `PromptArgument`, `CapabilityType`, `HealthState`, `make_capability_id`, and `capability_server_id` |
+| [Capabilities](models.md) | `Capability`, `Tool`, `Resource`, `ResourceTemplate`, `Prompt`, `PromptArgument`, `CapabilityType`, `HealthState`, `make_capability_id`, and `capability_server_id` |
 | [Refresh policies](refresh.md) | `RefreshPolicy` and `RefreshEventSource` |
 | [Retrieval](retrieval.md) | `LoomRetriever`, `LoomRetrieverConfig`, `Embedder`, and `document_text` |
 | [Registries](registry.md) | `InMemoryRegistry` |
@@ -22,8 +22,8 @@ from mcp_capability_router.integrations.langchain import CapabilityRoutingMiddle
 | [Gateway](gateway.md) | `GatewayMode`, `GatewayConfig`, `RouterProvider`, `RouterSearchTransform`, and `RouterSearchConfig` |
 | [Integrations](integrations.md) | `CapabilityRoutingMiddleware`, `CapabilityRoutingConfig`, `to_langchain_tool`, `mcp_client_tools`, `LangChainEmbedder`, `VectorStoreRetriever`, and `VectorStoreRetrieverConfig` |
 | [Extension contracts](contracts.md) | `MCPAdapter`, `CapabilityRegistry`, `CapabilityRetriever`, `Interceptor`, `Operation`, and `OperationContext` |
-| [Resilience](resilience.md) | `ResiliencePolicy`, `FailureCategory`, `categorize_failure`, and `is_retryable` |
-| [Caching, tracing, and testing](extensions.md) | `ToolResultCache`, `ToolResultCacheConfig`, `ResultCacheStore`, `TracingMode`, `OpenTelemetryConfig`, `OpenTelemetryInterceptor`, `INSTRUMENTATION_NAME`, and the conformance suites |
+| [Resilience](resilience.md) | `ResiliencePolicy`, `FailureCategory`, `categorize_failure`, `is_retryable`, and `TRANSIENT_FAILURES` |
+| [Caching, tracing, and testing](extensions.md) | `ToolResultCache`, `ToolResultCacheConfig`, `caller_partition`, `ResultCacheStore`, `TracingMode`, `OpenTelemetryConfig`, `OpenTelemetryInterceptor`, `INSTRUMENTATION_NAME`, and the conformance suites |
 | [Exceptions](errors.md) | The exception hierarchy |
 
 The package follows [semantic versioning](https://semver.org). The names listed in

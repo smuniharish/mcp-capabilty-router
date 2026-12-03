@@ -8,6 +8,8 @@
 
 ::: mcp_capability_router.ToolResultCacheConfig
 
+::: mcp_capability_router.caller_partition
+
 ::: mcp_capability_router.TracingMode
 
 ::: mcp_capability_router.OpenTelemetryConfig

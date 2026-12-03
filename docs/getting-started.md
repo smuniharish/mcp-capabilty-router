@@ -215,9 +215,8 @@ runtime = MCPRuntime(
 )
 ```
 
-`is_retryable` retries only failures that can succeed on another attempt, such as a
-lost connection or an overloaded server, and never repeats a tool call that the tool
-itself rejected. Tool retries also require `readOnlyHint` or `idempotentHint` unless
+`is_retryable` retries only connection failures, timeouts, rate limits, and
+unavailable servers, and never repeats a request that the server rejected. Tool retries also require `readOnlyHint` or `idempotentHint` unless
 the application explicitly sets `retry_unsafe_tools=True`. See [Resilience](guides/resilience.md).
 
 ## Give an agent routed tools

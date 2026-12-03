@@ -31,7 +31,7 @@ class RuntimeConfig(FrozenModel):
             RuntimeConfig(
                 max_concurrency=32,
                 resilience=ResiliencePolicy(operation_timeout=10.0),
-                telemetry=OpenTelemetryConfig(capture_tool_content=False),
+                telemetry=OpenTelemetryConfig(capture_tool_content=True),
             )
         )
         ```

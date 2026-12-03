@@ -11,7 +11,7 @@ from collections.abc import Callable, Mapping
 from typing import Any, Self
 
 from fastmcp import Client
-from pydantic import model_validator
+from pydantic import Field, model_validator
 from refresh_engine import RefreshMode, ResourceSelector
 
 from ._internal.model import Flag, FrozenModel, NonEmptyText, PositiveInt, ServerId, Text
@@ -63,14 +63,16 @@ class RegisterServerRequest(FrozenModel):
     """A unique ID of 1 to 64 letters, digits, hyphens, or underscores, starting
     with a letter or digit."""
 
-    target: FastMCPTarget | None = None
+    target: FastMCPTarget | None = Field(default=None, repr=False)
     """A URL, a script path, an MCP configuration dictionary, an in-process
     `FastMCP` server, a transport, or a `fastmcp.Client` configured with its own
-    authentication, headers, and handlers."""
+    authentication, headers, and handlers. Left out of the `repr`, since it may
+    hold credentials."""
 
-    client_options: Mapping[str, Any] = {}
+    client_options: Mapping[str, Any] = Field(default={}, repr=False)
     """Keyword arguments of the `fastmcp.Client` that each connection to `target`
-    creates, such as `auth`, `timeout`, `roots`, or `sampling_handler`."""
+    creates, such as `auth`, `timeout`, `roots`, or `sampling_handler`. Left out
+    of the `repr`, since it may hold credentials."""
 
     adapter_factory: AdapterFactory | None = None
     """Creates the adapter of the server; it may be an async function. It is
@@ -205,6 +207,21 @@ class ExecuteRequest(FrozenModel):
 
     arguments: Mapping[str, Any] = {}
     """The tool arguments."""
+
+
+class ResourceTemplateRequest(FrozenModel):
+    """Reads a resource of a resource template.
+
+    The runtime expands the URI template with `arguments` before the server is
+    called: every variable outside a trailing query expression is required,
+    and names that the template does not use are rejected.
+    """
+
+    capability_id: NonEmptyText
+    """The ID of the resource template."""
+
+    arguments: Mapping[str, Text | tuple[Text, ...]] = {}
+    """The values of the template variables; a tuple for list variables."""
 
 
 class PromptRequest(FrozenModel):

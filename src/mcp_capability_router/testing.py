@@ -30,7 +30,15 @@ from mcp import types
 
 from .contracts import CapabilityRegistry, CapabilityRetriever, MCPAdapter
 from .interceptors import ResultCacheStore
-from .models import CapabilityType, Prompt, PromptArgument, Resource, Tool, make_capability_id
+from .models import (
+    CapabilityType,
+    Prompt,
+    PromptArgument,
+    Resource,
+    ResourceTemplate,
+    Tool,
+    make_capability_id,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Coroutine
@@ -52,7 +60,7 @@ def _check(condition: bool, message: str) -> None:
 
 
 def sample_capabilities(server_id: str = "contract") -> list[Capability]:
-    """Return a tool, a resource, and a prompt of `server_id` with every field set."""
+    """Return a tool, a resource, a resource template, and a prompt of `server_id`."""
     return [
         Tool(
             capability_id=make_capability_id(server_id, CapabilityType.TOOL, "search_tickets"),
@@ -75,6 +83,16 @@ def sample_capabilities(server_id: str = "contract") -> list[Capability]:
             description="The support handbook.",
             uri="docs://handbook",
             mime_type="text/markdown",
+        ),
+        ResourceTemplate(
+            capability_id=make_capability_id(
+                server_id, CapabilityType.RESOURCE_TEMPLATE, "tickets://{ticket_id}"
+            ),
+            server_id=server_id,
+            name="ticket",
+            description="One support ticket.",
+            uri_template="tickets://{ticket_id}",
+            mime_type="application/json",
         ),
         Prompt(
             capability_id=make_capability_id(server_id, CapabilityType.PROMPT, "triage"),
@@ -124,20 +142,27 @@ class MCPAdapterContract(_Contract, ABC):
         self.run_scenario(scenario())
 
     def test_listings_use_mcp_types_and_unique_identifiers(self) -> None:
-        """Listings use SDK records and do not duplicate names or resource URIs."""
+        """Listings use SDK records and do not duplicate names, URIs, or URI templates."""
 
         async def scenario() -> None:
             adapter = await self.make_adapter()
             _check(isinstance(adapter, MCPAdapter), "adapter does not subclass MCPAdapter")
             try:
                 await adapter.connect()
-                tools, resources, prompts = await asyncio.gather(
-                    adapter.list_tools(), adapter.list_resources(), adapter.list_prompts()
+                tools, resources, templates, prompts = await asyncio.gather(
+                    adapter.list_tools(),
+                    adapter.list_resources(),
+                    adapter.list_resource_templates(),
+                    adapter.list_prompts(),
                 )
                 _check(all(isinstance(item, types.Tool) for item in tools), "invalid tool listing")
                 _check(
                     all(isinstance(item, types.Resource) for item in resources),
                     "invalid resource listing",
+                )
+                _check(
+                    all(isinstance(item, types.ResourceTemplate) for item in templates),
+                    "invalid resource template listing",
                 )
                 _check(
                     all(isinstance(item, types.Prompt) for item in prompts),
@@ -146,6 +171,7 @@ class MCPAdapterContract(_Contract, ABC):
                 for identifiers in (
                     [item.name for item in tools],
                     [item.uri for item in resources],
+                    [item.uri_template for item in templates],
                     [item.name for item in prompts],
                 ):
                     _check(
@@ -261,7 +287,10 @@ class CapabilityRegistryContract(_Contract, ABC):
                 f"list(type=TOOL) returned {tools!r}",
             )
             narrow = await registry.list(server_id="second", type=CapabilityType.PROMPT)
-            _check(list(narrow) == [second[2]], f"list(server_id, type) returned {narrow!r}")
+            _check(
+                list(narrow) == [c for c in second if c.type is CapabilityType.PROMPT],
+                f"list(server_id, type) returned {narrow!r}",
+            )
 
         self._run(scenario)
 

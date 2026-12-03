@@ -47,15 +47,23 @@ def crm_adapter() -> FastMCPAdapter:
 await runtime.register(RegisterServerRequest(server_id="crm", adapter_factory=crm_adapter))
 ```
 
-The router does not deliberately include tool arguments or results in its log
-messages, and its metrics carry identifiers such as server IDs, operation names,
-outcomes, and states. Exceptions and third-party logs can still contain sensitive
-data: use non-sensitive identifiers and configure redaction and access controls.
-Router tracing captures tool arguments and results by default when spans are recorded.
-Set `RuntimeConfig(telemetry=OpenTelemetryConfig(capture_tool_content=False))` to
-omit them from router spans, and
-configure other instrumentation separately. See [Observability](observability.md)
-for details and limitations.
+The router keeps credentials out of what it reports:
+
+- Validation errors name the invalid fields without repeating their values, and the
+  `repr` of `RegisterServerRequest` and `FastMCPConfig` leaves out `target` and
+  `client_options`.
+- Transport errors, such as an HTTP 401 or a refused connection, lose the user
+  information and query strings of the URLs in their messages, and so do the
+  exception messages and stack traces that router spans record.
+- Log messages and metrics carry identifiers such as server IDs, operation names,
+  outcomes, and states, never targets, tool arguments, or results.
+- Router spans record tool arguments and results only with
+  `OpenTelemetryConfig(capture_tool_content=True)`.
+
+Server error messages, the chained causes of exceptions, and third-party logs can
+still contain sensitive data: use non-sensitive identifiers, and configure redaction
+and access controls in your logging and collector. See
+[Observability](observability.md) for details.
 
 ## Restrict tools
 
@@ -155,6 +163,23 @@ Other controls:
   every registered tool.
 - Bound the damage of runaway agents with `max_concurrency`, `rate_limiter`, and
   `operation_timeout`.
+
+## Keep cached results apart
+
+`ToolResultCache` shares results only between calls in the same partition. By
+default the partition is the caller of an authenticated gateway: the client ID,
+subject, and scopes of its access token, as `caller_partition` returns them. When
+one runtime serves several users in another way, partition by their identity, so a
+result fetched with one user's permissions never reaches another:
+
+```python
+from mcp_capability_router import ToolResultCache, ToolResultCacheConfig
+
+cache = ToolResultCache(ToolResultCacheConfig(partition=lambda context: current_user.get()))
+```
+
+Here `current_user` is a `contextvars.ContextVar` that your application sets for each
+request.
 
 ## Treat server content as untrusted
 

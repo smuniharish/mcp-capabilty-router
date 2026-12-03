@@ -13,14 +13,17 @@ from refresh_engine import InMemoryMetrics
 from tenacity import AsyncRetrying, retry_if_exception, stop_after_attempt
 
 from mcp_capability_router import (
+    AuthenticationError,
     CallNext,
     CircuitOpenError,
     HealthState,
     Interceptor,
     Operation,
     OperationContext,
+    PromptRetrievalError,
     RateLimitError,
     ResiliencePolicy,
+    ResourceReadError,
     RuntimeConfig,
     ServerConnectionError,
     ToolExecutionError,
@@ -184,15 +187,40 @@ async def test_circuits_are_separate_per_operation() -> None:
     assert await pipeline.run(context(Operation.READ_RESOURCE), ok) == "ok"
 
 
-async def test_non_retryable_failures_leave_the_circuit_closed() -> None:
+@pytest.mark.parametrize(
+    "error",
+    [
+        ToolExecutionError("bad input"),
+        ResourceReadError("missing"),
+        PromptRetrievalError("bad arguments"),
+        AuthenticationError("expired"),
+    ],
+)
+async def test_failures_the_server_answered_leave_the_circuit_closed(error: Exception) -> None:
     pipeline = make_pipeline()
     with pytest.raises(ServerConnectionError):
         await pipeline.run(context(), raising(ServerConnectionError("down")))
     assert await pipeline.health("s") is HealthState.DEGRADED
     for _ in range(10):
-        with pytest.raises(ToolExecutionError):
-            await pipeline.run(context(), raising(ToolExecutionError("bad input")))
+        with pytest.raises(type(error)):
+            await pipeline.run(context(), raising(error))
     assert await pipeline.health("s") is HealthState.HEALTHY
+
+
+async def test_unrecognized_failures_open_the_circuit_but_are_not_retried() -> None:
+    calls = 0
+
+    async def broken() -> str:
+        nonlocal calls
+        calls += 1
+        raise ValueError("unexpected")
+
+    pipeline = make_pipeline(retry=retrying())
+    for _ in range(5):
+        with pytest.raises(ValueError, match="unexpected"):
+            await pipeline.run(context(), broken)
+    assert calls == 5
+    assert await pipeline.health("s") is HealthState.UNHEALTHY
 
 
 async def test_exclusions_of_a_shared_factory_take_precedence() -> None:

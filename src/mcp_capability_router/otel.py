@@ -11,6 +11,7 @@ extra) as `RuntimeConfig.metrics`.
 from __future__ import annotations
 
 import logging
+import traceback
 from typing import Any, Literal
 
 from opentelemetry import trace
@@ -18,9 +19,10 @@ from opentelemetry.trace import SpanKind, Status, StatusCode, Tracer, TracerProv
 from pydantic import TypeAdapter
 
 from ._internal.model import Flag, FrozenModel
+from ._internal.translation import redact_urls
 from ._internal.version import VERSION
 from .contracts import CallNext, Interceptor, Operation, OperationContext
-from .models import Prompt, Resource, Tool
+from .models import Prompt, Resource, ResourceTemplate, Tool
 
 __all__ = [
     "INSTRUMENTATION_NAME",
@@ -84,9 +86,10 @@ class OpenTelemetryConfig(FrozenModel):
     """The provider of the default tracer; the global tracer provider when `None`.
     Ignored when `tracer` is given."""
 
-    capture_tool_content: Flag = True
-    """Record tool arguments and results as JSON in span attributes. They can
-    contain sensitive data; set to `False` to omit them."""
+    capture_tool_content: Flag = False
+    """Record tool arguments and results as JSON in the `gen_ai.tool.call.arguments`
+    and `gen_ai.tool.call.result` span attributes. Off by default, as the
+    OpenTelemetry conventions require, since they can contain sensitive data."""
 
 
 class OpenTelemetryInterceptor(Interceptor):
@@ -97,9 +100,10 @@ class OpenTelemetryInterceptor(Interceptor):
     `mcp.method.name`, `gen_ai.tool.name`, `gen_ai.prompt.name`, or
     `mcp.resource.uri`, along with `mcp_capability_router.server_id`. A failed
     operation sets the span status to error, records the exception, and sets
-    `error.type`. Tool arguments and results are recorded as JSON by default;
-    they can contain sensitive data. Disable capture with
-    `OpenTelemetryConfig(capture_tool_content=False)`.
+    `error.type`; URLs in the recorded messages and stack traces lose their user
+    information and query strings, which may hold credentials. Tool arguments and
+    results can contain sensitive data, so they are recorded only with
+    `OpenTelemetryConfig(capture_tool_content=True)`.
 
     The runtime adds one, configured by `RuntimeConfig.telemetry`, as its
     outermost interceptor in the `"router"` and `"all"` tracing modes, so its
@@ -153,6 +157,11 @@ class OpenTelemetryInterceptor(Interceptor):
         elif isinstance(capability, Resource):
             attributes["mcp.resource.uri"] = capability.uri
             target = capability.uri
+        elif isinstance(capability, ResourceTemplate):
+            # The template, not the URI it expands to, which may carry the values
+            # of its variables.
+            attributes["mcp_capability_router.resource.uri_template"] = capability.uri_template
+            target = capability.uri_template
         if capability is not None:
             attributes["mcp_capability_router.capability_id"] = capability.capability_id
         with self._tracer.start_as_current_span(
@@ -173,8 +182,16 @@ class OpenTelemetryInterceptor(Interceptor):
                 result = await call_next()
             except BaseException as error:
                 span.set_attribute("error.type", type(error).__qualname__)
-                span.record_exception(error)
-                span.set_status(Status(StatusCode.ERROR, str(error) or None))
+                message = redact_urls(str(error))
+                stacktrace = "".join(traceback.format_exception(error))
+                span.record_exception(
+                    error,
+                    attributes={
+                        "exception.message": message,
+                        "exception.stacktrace": redact_urls(stacktrace),
+                    },
+                )
+                span.set_status(Status(StatusCode.ERROR, message or None))
                 raise
             if capture:
                 _record_content(span, "gen_ai.tool.call.result", result)

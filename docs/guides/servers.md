@@ -124,8 +124,8 @@ resilience pipeline as `connect` operations.
   blocks of the result, `structured_content` the structured content, and `data` the
   value parsed with the tool's output schema. A tool that reports an error raises
   `ToolExecutionError`.
-- from `read_resource`: the MCP resource contents, a list of
-  `TextResourceContents` and `BlobResourceContents`.
+- from `read_resource` and `read_resource_template`: the MCP resource contents, a
+  list of `TextResourceContents` and `BlobResourceContents`.
 - from `get_prompt`: the MCP `GetPromptResult`, whose `messages` are ready to send
   to a model.
 
@@ -194,6 +194,16 @@ await runtime.register(
 Raise the router's [exceptions](../api/errors.md), such as `ServerConnectionError`
 or `ToolExecutionError`, so that the resilience pipeline classifies failures
 correctly.
+
+`MCPAdapter.list_resource_templates` returns no templates unless you override it;
+the runtime reads a template's resources with `read_resource` once it has
+expanded the template into a URI.
+
+`MCPAdapter.changes` yields nothing unless you override it. Override it as an async
+generator that yields the `CapabilityType` of each list that the service announces as
+changed, and raises `ServerConnectionError` when the stream of announcements is lost,
+so that servers registered with `RefreshPolicy(on_server_change=True)` refresh in
+response; see [Discovery and refresh](refresh.md#refresh-when-the-server-announces-changes).
 
 To change one behavior of FastMCP servers, subclass `FastMCPAdapter` and register it
 with an adapter factory. Its constructor takes a `FastMCPConfig` with the `target` and

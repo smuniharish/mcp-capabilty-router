@@ -136,22 +136,24 @@ To use a provider other than the global one, pass it as
 `tracer` directly. With the default `tracing="router"`, each operation records one
 client span, named after the MCP method and its target, such
 as `tools/call search_docs`. Spans include the method, server ID, and tool name,
-prompt name, or resource URI. For tool calls, the router also records arguments
-and results as JSON in `gen_ai.tool.call.arguments` and `gen_ai.tool.call.result`.
-Langfuse recognizes these attributes as the tool observation's input and output.
-The result includes the adapter's full return value, including FastMCP content
-blocks and structured content. Errors set the span status and record the
-exception; a failed call has no result attribute. The span covers every retry
-attempt and the other interceptors, including cache hits.
+prompt name, resource URI, or resource template; the values that expand a
+template are not recorded. Errors set the span status and record the exception,
+with the user information and query strings of URLs removed from its message and
+stack trace. The span covers every retry attempt and the other interceptors,
+including cache hits.
 
-**Tool content may contain secrets or personal data and is captured by default.**
-Set `OpenTelemetryConfig(capture_tool_content=False)` to omit both attributes from
-router spans:
+**Tool content may contain secrets or personal data, so it is not captured by
+default.** Set `OpenTelemetryConfig(capture_tool_content=True)` to record tool
+arguments and results as JSON in `gen_ai.tool.call.arguments` and
+`gen_ai.tool.call.result`, as the OpenTelemetry conventions for generative AI
+describe. Langfuse recognizes these attributes as the tool observation's input and
+output. The result includes the adapter's full return value, including FastMCP
+content blocks and structured content; a failed call has no result attribute.
 
 ```python
 from mcp_capability_router import MCPRuntime, OpenTelemetryConfig, RuntimeConfig
 
-runtime = MCPRuntime(RuntimeConfig(telemetry=OpenTelemetryConfig(capture_tool_content=False)))
+runtime = MCPRuntime(RuntimeConfig(telemetry=OpenTelemetryConfig(capture_tool_content=True)))
 ```
 
 The option applies to router spans only. FastMCP, the MCP SDK, remote servers,
@@ -198,7 +200,7 @@ from mcp_capability_router import MCPRuntime, OpenTelemetryConfig, RuntimeConfig
 from mcp_capability_router.otel import OpenTelemetryInterceptor
 
 interceptor = OpenTelemetryInterceptor(
-    OpenTelemetryConfig(tracer=trace.get_tracer("my-service"), capture_tool_content=False)
+    OpenTelemetryConfig(tracer=trace.get_tracer("my-service"), capture_tool_content=True)
 )
 runtime = MCPRuntime(RuntimeConfig(interceptors=[interceptor]))
 ```

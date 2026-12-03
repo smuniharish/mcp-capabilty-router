@@ -20,7 +20,7 @@ from mcp_capability_router import (
     ServerUnavailableError,
     ToolExecutionError,
 )
-from mcp_capability_router._internal.translation import translate_error, translated
+from mcp_capability_router._internal.translation import redact_urls, translate_error, translated
 
 
 def status_error(status: int) -> httpx2.HTTPStatusError:
@@ -108,3 +108,19 @@ async def test_translated_awaits_and_rewrites_errors() -> None:
     assert isinstance(raised.value.__cause__, fastmcp_errors.ToolError)
     with pytest.raises(KeyError):
         await translated(unknown())
+
+
+def test_keeps_url_credentials_out_of_transport_errors() -> None:
+    url = "https://user:s3cr3t@mcp.example.com/mcp?api_key=s3cr3t#top"
+    request = httpx2.Request("GET", url)
+    response = httpx2.Response(401, request=request)
+    error = httpx2.HTTPStatusError(
+        f"Unauthorized for url '{url}'", request=request, response=response
+    )
+    message = str(translate_error(error))
+    assert "s3cr3t" not in message
+    assert "'https://mcp.example.com/mcp#top'" in message
+    connect = httpx2.ConnectError(f"cannot reach {url}")
+    assert str(translate_error(connect)) == "cannot reach https://mcp.example.com/mcp#top"
+    assert redact_urls("see http://host/path and ws://a@b?c=d") == "see http://host/path and ws://b"
+    assert str(translate_error(OSError())) == "OSError"

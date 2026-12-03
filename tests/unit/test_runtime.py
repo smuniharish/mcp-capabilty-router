@@ -30,6 +30,8 @@ from mcp_capability_router import (
     RegisterServerRequest,
     ResiliencePolicy,
     ResolveToolRequest,
+    ResourceTemplate,
+    ResourceTemplateRequest,
     RetrieveRequest,
     RoutedTool,
     RouteToolsRequest,
@@ -46,12 +48,13 @@ from tests.support import (
     capability_ids,
     mcp_prompt,
     mcp_resource,
+    mcp_template,
     mcp_tool,
     tool,
 )
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Callable, Iterable, Mapping
+    from collections.abc import AsyncIterator, Callable, Collection, Iterable, Mapping
 
     from mcp_capability_router import MCPAdapter
 
@@ -411,8 +414,67 @@ class TestOperations:
             await runtime.read_resource(CapabilityRequest(capability_id="crm:tool:search"))
         with pytest.raises(CapabilityTypeError, match="not a prompt"):
             await runtime.get_prompt(PromptRequest(capability_id="crm:tool:search"))
+        with pytest.raises(CapabilityTypeError, match="not a resourcetemplate"):
+            await runtime.read_resource_template(
+                ResourceTemplateRequest(capability_id="crm:tool:search")
+            )
         with pytest.raises(InvalidRequestError, match="requires the arguments"):
             await runtime.get_prompt(PromptRequest(capability_id="crm:prompt:summarize"))
+
+    async def test_reads_resources_of_resource_templates(self, runtime: MCPRuntime) -> None:
+        adapter = FakeAdapter(
+            templates=[
+                mcp_template(
+                    "weather://{city}/current{?units}",
+                    "current",
+                    description="Current weather",
+                    mime_type="application/json",
+                    annotations=types.Annotations(priority=0.5),
+                    _meta={"fastmcp": {"tags": ["weather"]}},
+                ),
+                mcp_template("files://{+root}/{names}", "files"),
+                mcp_template("broken://{", "broken"),
+            ]
+        )
+        await register(runtime, "wx", lambda: adapter, refresh=ON_REGISTER)
+        current = await runtime.resolve(
+            CapabilityRequest(capability_id="wx:resource_template:weather://{city}/current{?units}")
+        )
+        assert isinstance(current, ResourceTemplate)
+        assert (current.uri_template, current.mime_type) == (
+            "weather://{city}/current{?units}",
+            "application/json",
+        )
+        assert current.tags == frozenset({"weather"})
+        assert current.metadata["annotations"] == {"priority": 0.5}
+
+        def read(template: str, **arguments: str | tuple[str, ...]) -> Any:
+            return runtime.read_resource_template(
+                ResourceTemplateRequest(
+                    capability_id=f"wx:resource_template:{template}", arguments=arguments
+                )
+            )
+
+        weather = "weather://{city}/current{?units}"
+        assert await read(weather, city="New York") == "contents of weather://New%20York/current"
+        assert await read(weather, city="Oslo", units="c") == (
+            "contents of weather://Oslo/current?units=c"
+        )
+        assert await read("files://{+root}/{names}", root="a/b", names=("x", "y")) == (
+            "contents of files://a/b/x,y"
+        )
+        with pytest.raises(InvalidRequestError, match=r"needs the variables \['city'\]"):
+            await read(weather, units="c")
+        with pytest.raises(InvalidRequestError, match=r"has no variables \['zip'\]"):
+            await read(weather, city="Oslo", zip="0150")
+        with pytest.raises(InvalidRequestError, match="invalid URI template"):
+            await read("broken://{")
+        reads = [detail for method, detail in adapter.calls if method == "read_resource"]
+        assert reads == [
+            "weather://New%20York/current",
+            "weather://Oslo/current?units=c",
+            "files://a/b/x,y",
+        ]
 
     async def test_lost_connections_reconnect_on_next_use(self, runtime: MCPRuntime) -> None:
         factory = Factory()
@@ -684,8 +746,14 @@ class TestConcurrentLifecycle:
         queued = asyncio.create_task(runtime.execute(execute("crm:tool:search")))
         for _ in range(5):
             await asyncio.sleep(0)
-        await runtime.close()
+        closing = asyncio.create_task(runtime.close())
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert not closing.done()
+        assert adapters[0].closes == 0
         adapters[0].release.set()
+        await closing
+        assert adapters[0].closes == 1
         assert await first == {"tool": "search", "arguments": {}}
         with pytest.raises(ServerNotFoundError, match="server 'crm' is closed"):
             await queued
@@ -705,6 +773,113 @@ class TestConcurrentLifecycle:
                 "crm:tool:delete",
                 "crm:tool:search",
             ]
+
+    async def test_concurrent_registrations_of_one_id_admit_exactly_one(
+        self, runtime: MCPRuntime
+    ) -> None:
+        outcomes = await asyncio.gather(
+            *(register(runtime, "crm", refresh=ON_REGISTER) for _ in range(5)),
+            return_exceptions=True,
+        )
+        failures = [outcome for outcome in outcomes if outcome is not None]
+        assert len(failures) == 4
+        assert all(
+            isinstance(failure, ConfigurationError) and "already registered" in str(failure)
+            for failure in failures
+        )
+        assert runtime.servers == ("crm",)
+        assert len(await runtime.registry.list()) == 4
+
+    async def test_unregister_waits_for_its_operations_and_spares_other_servers(
+        self, runtime: MCPRuntime
+    ) -> None:
+        gated = GatedDiscovery()
+        other = Factory()
+        await register(runtime, "crm", lambda: gated)
+        await register(runtime, "billing", other, refresh=ON_REGISTER)
+        refreshing = asyncio.create_task(runtime.refresh(RefreshServersRequest(server_ids=["crm"])))
+        await gated.discovering.wait()
+        unregistering = asyncio.create_task(runtime.unregister(request("crm")))
+        await asyncio.sleep(0.01)
+        assert gated.closes == 0
+        assert await runtime.execute(execute("billing:tool:search")) == {
+            "tool": "search",
+            "arguments": {},
+        }
+        gated.release.set()
+        await asyncio.gather(refreshing, unregistering, return_exceptions=True)
+        assert gated.closes == 1
+        assert runtime.servers == ("billing",)
+        assert other.adapters[0].closes == 0
+        assert all(c.server_id == "billing" for c in await runtime.registry.list())
+
+
+class ForgettingRetriever(LoomRetriever):
+    """Records the capabilities the runtime asks it to forget."""
+
+    def __init__(self, *, fail: bool = False) -> None:
+        super().__init__()
+        self.forgotten: list[str] = []
+        self.fail = fail
+
+    async def forget(self, capability_ids: Collection[str]) -> None:
+        self.forgotten.extend(capability_ids)
+        if self.fail:
+            raise RuntimeError("index unavailable")
+        await super().forget(capability_ids)
+
+
+async def test_removed_capabilities_are_forgotten_by_the_retriever() -> None:
+    retriever = ForgettingRetriever()
+    registry = InMemoryRegistry()
+    await registry.upsert_many([tool("crm", "retired")])
+    factory = Factory()
+    async with MCPRuntime(RuntimeConfig(registry=registry, retriever=retriever)) as runtime:
+        await register(runtime, "crm", factory, refresh=ON_REGISTER)
+        assert retriever.forgotten == ["crm:tool:retired"]
+        await runtime.retrieve(retrieve("delete record"))
+        factory.adapters[0].tools = [mcp_tool("search", "Search records")]
+        await runtime.refresh(RefreshServersRequest(server_ids=["crm"]))
+        assert retriever.forgotten[1:] == ["crm:tool:delete"]
+        assert "crm:tool:delete" not in retriever._texts
+        await runtime.unregister(request("crm"))
+        assert sorted(retriever.forgotten[2:]) == [
+            "crm:prompt:summarize",
+            "crm:resource:file:///guide.md",
+            "crm:tool:search",
+        ]
+        assert retriever._texts == {}
+
+
+async def test_retriever_failures_to_forget_are_logged(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    retriever = ForgettingRetriever(fail=True)
+    async with MCPRuntime(RuntimeConfig(retriever=retriever)) as runtime:
+        await register(runtime, "crm", refresh=ON_REGISTER)
+        with caplog.at_level(logging.WARNING, logger="mcp_capability_router"):
+            await runtime.unregister(request("crm"))
+    assert "failed to forget 4 removed capabilities" in caplog.text
+    assert runtime.servers == ()
+
+
+async def test_runtimes_are_isolated() -> None:
+    first_factory, second_factory = Factory(), Factory()
+    first, second = MCPRuntime(), MCPRuntime()
+    await register(first, "crm", first_factory, refresh=ON_REGISTER)
+    await register(second, "crm", second_factory, refresh=ON_REGISTER)
+    await register(first, "dynamic", refresh=ON_REGISTER)
+    assert first.servers == ("crm", "dynamic")
+    assert second.servers == ("crm",)
+    assert first.registry is not second.registry
+    assert first.retriever is not second.retriever
+    await first.close()
+    assert first_factory.adapters[0].closes == 1
+    assert second_factory.adapters[0].closes == 0
+    assert await second.execute(execute("crm:tool:search")) == {"tool": "search", "arguments": {}}
+    assert len(await second.registry.list()) == 4
+    await second.close()
+    assert second_factory.adapters[0].closes == 1
 
 
 async def test_capability_records_survive_custom_registries() -> None:

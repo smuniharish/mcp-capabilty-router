@@ -35,6 +35,7 @@ REQUIRES = {
     "22_any_framework.py": "MCP_ROUTER_EXAMPLE_OPENAI_MODEL",
     "23_gateway_agent.py": "MCP_ROUTER_EXAMPLE_MODEL",
     "24_browser_automation.py": "MCP_ROUTER_EXAMPLE_BROWSER",
+    "25_official_servers.py": "MCP_ROUTER_EXAMPLE_OFFICIAL_SERVERS",
 }
 VARIABLE_OUTPUT = {
     "08_semantic_retrieval.py",
@@ -46,6 +47,7 @@ VARIABLE_OUTPUT = {
     "22_any_framework.py",
     "23_gateway_agent.py",
     "24_browser_automation.py",
+    "25_official_servers.py",
 }
 # Every warning is an error, and so is a deprecation that the script itself triggers;
 # the package is held to the same rule by the test suite.

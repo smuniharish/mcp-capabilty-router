@@ -17,6 +17,9 @@ class CapabilityType(StrEnum):
     RESOURCE = "resource"
     """A piece of data that the application can read."""
 
+    RESOURCE_TEMPLATE = "resource_template"
+    """A family of resources whose URIs follow an RFC 6570 URI template."""
+
     PROMPT = "prompt"
     """A prompt template that the application can render."""
 
@@ -45,12 +48,12 @@ def make_capability_id(server_id: str, type: CapabilityType, name: str) -> str:
     """Build the ID of a discovered capability.
 
     The ID has the form `<server_id>:<type>:<name>`, where `name` is the tool or
-    prompt name, or the resource URI.
+    prompt name, the resource URI, or the URI template of a resource template.
 
     Args:
         server_id: The ID of the server that offers the capability.
         type: The kind of capability.
-        name: The tool or prompt name, or the resource URI.
+        name: The tool or prompt name, the resource URI, or the URI template.
 
     Returns:
         The capability ID.
@@ -68,7 +71,8 @@ class Capability:
     """Metadata of one capability offered by an MCP server.
 
     Records are immutable snapshots of what a server advertised during discovery.
-    Use the subclasses `Tool`, `Resource`, and `Prompt`; they set `type`.
+    Use the subclasses `Tool`, `Resource`, `ResourceTemplate`, and `Prompt`; they
+    set `type`.
 
     Attributes:
         capability_id: Unique ID; see `make_capability_id`.
@@ -157,6 +161,23 @@ class Resource(Capability):
 
     type: CapabilityType = field(default=CapabilityType.RESOURCE, init=False)
     uri: str
+    mime_type: str | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ResourceTemplate(Capability):
+    """A family of resources that the application can read by filling in a URI template.
+
+    Read one with `MCPRuntime.read_resource_template`, which expands the template
+    with the given values.
+
+    Attributes:
+        uri_template: The RFC 6570 URI template, such as `weather://{city}/current`.
+        mime_type: MIME type of the content, if declared.
+    """
+
+    type: CapabilityType = field(default=CapabilityType.RESOURCE_TEMPLATE, init=False)
+    uri_template: str
     mime_type: str | None = None
 
 

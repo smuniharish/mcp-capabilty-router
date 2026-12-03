@@ -1,0 +1,18 @@
+registered: ['billing', 'crm', 'docs']
+
+request: 'find the customer Globex and refund their invoice'
+  tool matches: ['billing:tool:issue_refund', 'billing:tool:list_invoices']
+  resource matches: ['docs:resource:docs://guides/billing', 'billing:resource:billing://policies/refunds']
+
+retried past an overloaded server: found Globex
+same tenant, cached: 1 cached result
+another tenant, its own result: 2 cached results
+
+without approval: billing:tool:issue_refund needs approval
+with approval: {'invoice_id': 'inv-1', 'refunded': 50}
+
+docs:resource:docs://guides/billing: '# Billing\nInvoices are issued monthly.'
+
+gateway: billing_list_invoices -> {'result': [{'id': 'inv-2', 'customer_id': 'c-200', 'amount': 300, 'status': 'open'}]}
+
+spans: {'discover billing': 1, 'discover crm': 1, 'discover docs': 1, 'resources/read docs://guides/billing': 1, 'tools/call issue_refund': 2, 'tools/call list_invoices': 1, 'tools/call search_customers': 3}

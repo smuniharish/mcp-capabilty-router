@@ -9,7 +9,15 @@ so a misconfigured runtime fails when it is configured instead of on first use.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from collections.abc import (
+    AsyncGenerator,
+    Awaitable,
+    Callable,
+    Collection,
+    Iterable,
+    Mapping,
+    Sequence,
+)
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
@@ -86,6 +94,26 @@ class MCPAdapter(ABC):
     @abstractmethod
     async def list_prompts(self) -> Sequence[types.Prompt]:
         """Return the prompts that the server offers."""
+
+    async def list_resource_templates(self) -> Sequence[types.ResourceTemplate]:
+        """Return the resource templates that the server offers; none by default.
+
+        Resources of a template are read with `read_resource` once the runtime
+        has expanded the template into a URI.
+        """
+        return []
+
+    async def changes(self) -> AsyncGenerator[CapabilityType, None]:
+        """Yield the kind of capability whose list the server announces as changed.
+
+        The runtime watches the announcements of servers whose
+        `RefreshPolicy.on_server_change` is set, and refreshes them in response.
+        The iteration ends if the adapter cannot report changes, which is the
+        default, and raises `ServerConnectionError` if the connection that
+        carries them is lost.
+        """
+        return
+        yield  # Makes this method an async generator that yields nothing.
 
     @abstractmethod
     async def call_tool(self, name: str, arguments: Mapping[str, Any]) -> Any:
@@ -168,6 +196,15 @@ class CapabilityRetriever(ABC):
         self, query: str, candidates: Sequence[Capability], *, limit: int
     ) -> list[Capability]:
         """Return at most `limit` of `candidates`, best match first."""
+
+    async def forget(self, capability_ids: Collection[str]) -> None:  # noqa: B027
+        """Drop the indexed data of capabilities removed from the registry.
+
+        The runtime calls it after the registry removes capabilities. Candidates
+        always come from the registry, so a retriever that keeps no index, or
+        drops stale entries on its own, can leave it as is; it does nothing by
+        default.
+        """
 
     async def close(self) -> None:  # noqa: B027
         """Release the resources of the retriever; does nothing by default."""

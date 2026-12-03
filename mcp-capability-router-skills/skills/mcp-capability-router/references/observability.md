@@ -59,11 +59,11 @@ The runtime traces every server operation by default through the OpenTelemetry A
 spans appear once the application configures an SDK (the `otel` extra installs it)
 globally or passes `RuntimeConfig(telemetry=OpenTelemetryConfig(tracer_provider=...))`.
 Each operation records one client span, such as `tools/call search_docs`, with scope
-`mcp_capability_router`. Tool arguments and results are recorded as JSON in
-`gen_ai.tool.call.arguments` and `gen_ai.tool.call.result` by default, including
-potentially sensitive data. Use `OpenTelemetryConfig(capture_tool_content=False)` to
-omit them from router spans. This does not control FastMCP, remote servers, other
-instrumentation, or exception messages. Prompt arguments and resource contents are
+`mcp_capability_router`. Tool arguments and results may contain sensitive data, so
+they are not recorded by default. Set `OpenTelemetryConfig(capture_tool_content=True)`
+to record them as JSON in `gen_ai.tool.call.arguments` and `gen_ai.tool.call.result`.
+Exception messages on spans are redacted of credentials in URLs. This does not
+control FastMCP, remote servers, or other instrumentation. Prompt arguments and resource contents are
 not captured by the router.
 
 `RuntimeConfig(tracing=...)` chooses the spans, so each call appears once:

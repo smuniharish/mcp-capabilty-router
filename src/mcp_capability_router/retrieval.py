@@ -16,6 +16,7 @@ import pydantic
 import retrievalloom
 from pydantic import InstanceOf, model_validator
 from retrievalloom import (
+    And,
     ChannelsConfig,
     Components,
     DeleteRequest,
@@ -46,10 +47,10 @@ from retrievalloom.domain.reports import IngestOutcome
 from ._internal.model import FrozenModel, PositiveInt, Text
 from .contracts import CapabilityRetriever
 from .errors import ConfigurationError
-from .models import Capability, Resource
+from .models import Capability, Resource, ResourceTemplate
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Sequence
+    from collections.abc import Collection, Iterator, Sequence
 
     from retrievalloom import FilterExpression
 
@@ -162,15 +163,20 @@ def _terms(text: str) -> Iterator[tuple[str, float]]:
             yield f"~{word[:_STEM_LENGTH]}", _STEM_SHARE
 
 
+def _address(capability: Capability) -> str:
+    """The URI of a resource, or the URI template of a resource template."""
+    if isinstance(capability, Resource):
+        return capability.uri
+    if isinstance(capability, ResourceTemplate):
+        return capability.uri_template
+    return ""
+
+
 def _fields(capability: Capability) -> tuple[tuple[int, str], ...]:
     return (
         (_NAME_WEIGHT, f"{capability.name} {capability.title or ''}"),
         (_TAG_WEIGHT, " ".join(sorted(capability.tags))),
-        (
-            _TEXT_WEIGHT,
-            f"{capability.description} "
-            f"{capability.uri if isinstance(capability, Resource) else ''}",
-        ),
+        (_TEXT_WEIGHT, f"{capability.description} {_address(capability)}"),
     )
 
 
@@ -182,8 +188,8 @@ def document_text(capability: Capability) -> str:
         lines.append(capability.description)
     if capability.tags:
         lines.append("Tags: " + ", ".join(sorted(capability.tags)))
-    if isinstance(capability, Resource):
-        lines.append(f"URI: {capability.uri}")
+    if address := _address(capability):
+        lines.append(f"URI: {address}")
     return "\n".join(lines)
 
 
@@ -443,6 +449,14 @@ class LoomRetriever(CapabilityRetriever):
         self._engine: RetrievalEngine | None = None
         self._tokenizer = _CapabilityTokenizer()
         self._texts: dict[str, str] = {}
+        # Document IDs of the indexed capabilities, both ways, and the indexed
+        # capabilities of each server, which narrow a query's filter.
+        self._ids: dict[str, str] = {}
+        self._keys: dict[str, str] = {}
+        self._servers: dict[str, set[str]] = {}
+        # The capability object each text was computed from: the same object,
+        # which a registry returns while it is unchanged, needs no new text.
+        self._sources: dict[str, Capability] = {}
         self._seen: dict[str, int] = {}
         self._queries = 0
         self._lock = asyncio.Lock()
@@ -502,11 +516,12 @@ class LoomRetriever(CapabilityRetriever):
             )
         except _CONFIGURATION_ERRORS as error:
             raise ConfigurationError(str(error)) from error
-        documents = {_document_id(key): key for key in by_id}
+        # A durable store may hold documents of capabilities this retriever
+        # never indexed; they are not candidates.
         scores: dict[str, float] = {}
         for evidence in result.evidence:
-            ids = (source.document_id for source in evidence.sources)
-            for key in filter(None, map(documents.get, ids)):
+            keys = (self._keys.get(source.document_id, "") for source in evidence.sources)
+            for key in filter(by_id.__contains__, keys):
                 scores.setdefault(key, evidence.score)
         ranked = sorted(scores.items(), key=lambda item: (-item[1], item[0]))
         return [by_id[key] for key, _ in ranked[:limit]]
@@ -518,28 +533,69 @@ class LoomRetriever(CapabilityRetriever):
             return
         self._tokenizer = _CapabilityTokenizer()
         self._texts.clear()
+        self._ids.clear()
+        self._keys.clear()
+        self._servers.clear()
+        self._sources.clear()
         self._seen.clear()
         await engine.close()
 
+    async def forget(self, capability_ids: Collection[str]) -> None:
+        """Delete removed capabilities from the index."""
+        async with self._lock:
+            engine = self._engine
+            known = [key for key in capability_ids if key in self._texts]
+            if engine is None or not known:
+                return
+            await self._delete(engine, known)
+
     def _filter(self, by_id: dict[str, Capability]) -> FilterExpression | None:
-        """Restrict a query to the candidates, with the smallest filter that does."""
-        if self._private:
-            excluded = self._texts.keys() - by_id.keys()
-            if not excluded:
-                return None
-            if len(excluded) < len(by_id):
-                return Not(clause=In(field="_id", values=tuple(map(_document_id, excluded))))
-        return In(field="_id", values=tuple(map(_document_id, by_id)))
+        """Restrict a query to the candidates, with the smallest filter that does.
+
+        The engine checks every value of a filter against each document it
+        scores, so the filter names as few values as it can: the candidates,
+        the indexed capabilities that are not candidates, or the candidates'
+        servers and those of their indexed capabilities that are not candidates.
+        """
+        ids = self._ids
+        if not self._private:
+            return In(field="_id", values=tuple(map(_document_id, by_id)))
+        excluded = self._texts.keys() - by_id.keys()
+        if not excluded:
+            return None
+        servers = {capability.server_id for capability in by_id.values()}
+        others = [
+            key
+            for server_id in servers
+            for key in self._servers.get(server_id, ())
+            if key not in by_id
+        ]
+        partial = len(servers) < len(self._servers)
+        if partial and len(servers) + len(others) < min(len(excluded), len(by_id)):
+            clauses: list[FilterExpression] = [In(field="server_id", values=tuple(sorted(servers)))]
+            if others:
+                clauses.append(
+                    Not(clause=In(field="_id", values=tuple(ids[key] for key in others)))
+                )
+            return clauses[0] if len(clauses) == 1 else And(clauses=tuple(clauses))
+        if len(excluded) < len(by_id):
+            return Not(clause=In(field="_id", values=tuple(ids[key] for key in excluded)))
+        return In(field="_id", values=tuple(ids.get(key) or _document_id(key) for key in by_id))
 
     async def _index(self, by_id: dict[str, Capability]) -> RetrievalEngine:
         async with self._lock:
             engine = await self._start()
             self._queries += 1
-            changed = [
-                (key, capability, text)
-                for key, capability in by_id.items()
-                if self._texts.get(key) != (text := document_text(capability))
-            ]
+            sources = self._sources
+            changed: list[tuple[str, Capability, str]] = []
+            for key, capability in by_id.items():
+                if sources.get(key) is capability:
+                    continue
+                text = document_text(capability)
+                if self._texts.get(key) == text:
+                    sources[key] = capability
+                else:
+                    changed.append((key, capability, text))
             if changed:
                 await self._ingest(engine, changed)
             for key in by_id:
@@ -593,7 +649,11 @@ class LoomRetriever(CapabilityRetriever):
             documents = tuple(
                 DocumentInput(
                     id=_document_id(key),
-                    metadata={"capability_id": key, "type": capability.type},
+                    metadata={
+                        "capability_id": key,
+                        "server_id": capability.server_id,
+                        "type": capability.type,
+                    },
                     source=SourceDescriptor(
                         title=capability.title or capability.name,
                         uri=capability.uri if isinstance(capability, Resource) else None,
@@ -617,7 +677,7 @@ class LoomRetriever(CapabilityRetriever):
             indexed = {
                 result.document_id for result in report.documents if result.outcome in _INDEXED
             }
-            for key, _, text in batch:
+            for key, indexed_capability, text in batch:
                 if _document_id(key) not in indexed:
                     self._tokenizer.discard(text)
                     continue
@@ -625,6 +685,11 @@ class LoomRetriever(CapabilityRetriever):
                 if previous is not None:
                     self._tokenizer.discard(previous)
                 self._texts[key] = text
+                self._sources[key] = indexed_capability
+                document_id = _document_id(key)
+                self._ids[key] = document_id
+                self._keys[document_id] = key
+                self._servers.setdefault(indexed_capability.server_id, set()).add(key)
 
     async def _evict(self, engine: RetrievalEngine) -> None:
         overflow = len(self._texts) - self._settings.max_documents
@@ -632,15 +697,23 @@ class LoomRetriever(CapabilityRetriever):
             return
         idle = [key for key, seen in self._seen.items() if seen < self._queries]
         stale = heapq.nsmallest(overflow, idle, key=self._seen.__getitem__)
-        if not stale:
-            return
+        if stale:
+            await self._delete(engine, stale)
+
+    async def _delete(self, engine: RetrievalEngine, keys: Sequence[str]) -> None:
         await engine.delete(
             DeleteRequest(
-                document_ids=tuple(map(_document_id, stale)),
+                document_ids=tuple(map(_document_id, keys)),
                 scope=self._settings.scope,
                 principal=self._settings.principal,
             )
         )
-        for key in stale:
+        for key in keys:
             self._tokenizer.discard(self._texts.pop(key))
-            del self._seen[key]
+            server_id = self._sources.pop(key).server_id
+            self._seen.pop(key, None)
+            del self._keys[self._ids.pop(key)]
+            indexed = self._servers[server_id]
+            indexed.discard(key)
+            if not indexed:
+                del self._servers[server_id]
